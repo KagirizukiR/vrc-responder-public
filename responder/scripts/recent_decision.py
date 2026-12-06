@@ -19,7 +19,11 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 SELECT = os.path.join(HERE, "select_target.py")
 
 TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
-               "author_name", "timestamp")
+               "author_name", "timestamp",
+               # Image descriptors (metadata, not text): the woken
+               # judge needs them to download and view an image
+               # post before reacting (spec 2026-12-06 23:49 JST).
+               "attachments")
 
 
 def main():

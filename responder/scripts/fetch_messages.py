@@ -119,6 +119,16 @@ original cannot be resolved at all (deleted, or the fallback fetch
 failed), the flags stay false and the reply is undetectable -- the
 same limitation as the reply-context feature above.
 
+Image posts (spec change 2026-12-06 23:49 JST, あ〜る): the bunshin
+must be able to actually LOOK at posted images and react to them.
+normalise therefore records, per message, an "attachments" list
+(url / content_type / filename / size) next to the counts, and the
+snapshot carries the guild's custom emoji list ("guild_emojis":
+id + name + animated) from GET /guilds/{id}/emojis, so the judge
+phase can download an image, view it, and pick a fitting reaction
+emoji (unicode or a guild custom emoji as "name:id"). Emoji/reaction
+posting itself lives in post_reply.py.
+
 For the voice channel (りびんぐ＆寝室), messages are read from / sent to
 the voice channel's own id: Discord attaches a text chat (VC chat) to a
 voice channel under the same channel id.
@@ -181,6 +191,24 @@ def fetch_guild_roles(token, guild_id):
     ]
 
 
+def fetch_guild_emojis(token, guild_id):
+    """Guild custom emoji list (name + id + animated flag).
+
+    Spec 2026-12-06 23:49 JST (あ〜る): reactions to image posts
+    may use the server's own custom emojis, of which this guild
+    has many. The list is stored in the snapshot so the judge
+    phase can pick one by name and queue it as "name:id". Only
+    metadata is stored, never image data.
+    """
+    emojis = api_get(token, f"/guilds/{guild_id}/emojis")
+    return [
+        {"id": str(e.get("id")), "name": e.get("name", ""),
+         "animated": bool(e.get("animated"))}
+        for e in emojis or []
+        if e.get("id") and e.get("name")
+    ]
+
+
 def fetch_guild_channels(token, guild_id):
     channels = api_get(token, f"/guilds/{guild_id}/channels")
     return [
@@ -236,6 +264,34 @@ def content_metadata(raw):
     }
 
 
+def attachment_details(raw):
+    """Attachment descriptors for one message (spec 2026-12-06
+    23:49 JST, あ〜る: image posts must be viewable by the judge).
+
+    Counts alone cannot be reacted to: the judge phase needs the
+    image itself. Record, per attachment, the CDN url, the
+    content_type Discord reports, the filename, and the pixel size
+    when present. URLs are Discord CDN links (they expire after
+    roughly a day, which is fine: judging happens within hours of
+    the fetch). The judge downloads the image from the url and
+    actually looks at it before deciding the reaction.
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    out = []
+    for att in raw.get("attachments") or []:
+        if not isinstance(att, dict):
+            continue
+        out.append({
+            "id": str(att.get("id") or ""),
+            "url": att.get("url") or "",
+            "content_type": att.get("content_type") or "",
+            "filename": att.get("filename") or "",
+            "width": att.get("width"),
+            "height": att.get("height"),
+        })
+    return out
+
+
 def normalise_reference(raw_ref):
     """Normalise an embedded referenced_message payload (or None)."""
     if not isinstance(raw_ref, dict):
@@ -257,6 +313,7 @@ def normalise_reference(raw_ref):
         ),
         "content": raw_ref.get("content", "") or "",
         **content_metadata(raw_ref),
+        "attachments": attachment_details(raw_ref),
         # Message type / flags (2026-12-06): empty-content replies
         # that Discord then refused to answer with HTTP 400 could
         # not be classified from the snapshot; record the raw
@@ -350,6 +407,7 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None):
         ),
         "content": content,
         **content_metadata(raw),
+        "attachments": attachment_details(raw),
         # Raw message type / flags; see normalise_reference.
         "message_type": raw.get("type"),
         "message_flags": raw.get("flags") or 0,
@@ -410,6 +468,7 @@ def main():
     guild_id = None
     guild_roles = []
     guild_channels = []
+    guild_emojis = []
     if config["channels"]:
         try:
             guild_id = fetch_guild_id(token, str(config["channels"][0]["id"]))
@@ -428,6 +487,12 @@ def main():
                 guild_channels = fetch_guild_channels(token, guild_id)
             except Exception as exc:  # noqa: BLE001
                 errors_note = f"guild channels fetch failed: {exc}"
+                print(f"WARNING: {errors_note}", file=sys.stderr)
+                errors.append({"channel_id": None, "error": errors_note})
+            try:
+                guild_emojis = fetch_guild_emojis(token, guild_id)
+            except Exception as exc:  # noqa: BLE001
+                errors_note = f"guild emojis fetch failed: {exc}"
                 print(f"WARNING: {errors_note}", file=sys.stderr)
                 errors.append({"channel_id": None, "error": errors_note})
 
@@ -651,6 +716,7 @@ def main():
         "bot_application_id": bot_id,
         "guild_id": guild_id,
         "guild_roles": guild_roles,
+        "guild_emojis": guild_emojis,
         "required_role": required_role,
         "mention_scan_channels": mention_scan_channels,
         "threads": threads_index,

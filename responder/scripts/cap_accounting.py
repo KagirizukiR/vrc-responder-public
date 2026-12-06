@@ -48,6 +48,19 @@ recent/periodic split 2026-12-06 09:13 JST):
   * Transfer notices (kind="transfer", response module) are not
     replies: they never consume the cap and never make their human
     target a duplicate incident merely by coexisting with its reply.
+  * Reactions (kind="reaction", spec 2026-12-06 23:49 JST, あ〜る)
+    are not replies either: a reaction-only response to an image
+    post consumes NOTHING from the recent / periodic / combined
+    caps. Rationale: a reaction posts no message into the channel
+    (no noise, no consecutive-post run, nothing for the crew to
+    scroll past), so the flood the caps exist to prevent cannot
+    happen; counting it would only suppress the lightweight
+    acknowledgements あ〜る asked for. Mechanically this falls out
+    of the kind filter: counted_random_posts() and
+    duplicate_targets() only ever look at kind="reply" records,
+    and post_reply.py records reactions with kind="reaction".
+    A text reply queued alongside a reaction is counted as usual
+    (as a reply), exactly once.
 """
 
 from datetime import datetime, timedelta

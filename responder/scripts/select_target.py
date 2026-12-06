@@ -129,6 +129,22 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     message found in the same snapshot; a reference that resolves
     neither way (original deleted) cannot be detected -- the same
     limitation as the reply context above.
+  * image posts (spec change 2026-12-06 23:49 JST, あ〜る):
+    fetch_messages.py records each message's "attachments"
+    (url / content_type / filename). A message carrying an image
+    attachment is a candidate even with empty text (random pool
+    included; other text-less payloads stay excluded there), and
+    the chosen target carries its image descriptors in full and
+    in --brief output. The judge phase downloads the image and
+    actually views it, then chooses the response shape: a text
+    reply, a reaction only, or both. A reaction is queued as an
+    outbox kind="reaction" item (see make_outbox.py /
+    post_reply.py): at most one per message, deduped by the
+    ledger's reacted_message_ids, and it consumes NOTHING from
+    the recent/periodic/combined reply caps (it posts no message
+    and is not a reply; cap_accounting counts kind="reply" only).
+    The emoji is the judge's choice: a unicode emoji, or a guild
+    custom emoji ("name:id") from the snapshot's guild_emojis.
   * otherwise: with probability random_probability, pick one candidate
     uniformly at random from the stage pool; with the remaining
     probability, reply to nothing (0 replies is a normal outcome).
@@ -285,6 +301,38 @@ def has_non_text_content(msg):
         or meta["component_count"])
 
 
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp",
+                    ".bmp", ".avif")
+
+
+def image_attachments(msg):
+    """Image attachments of a message (spec 2026-12-06 23:49 JST).
+
+    fetch_messages.py records an "attachments" list (url /
+    content_type / filename) per message. An attachment counts as
+    an image when Discord reports an image/* content_type, or --
+    for snapshots/payloads without one -- when the filename ends
+    in a known image extension. Returns the matching descriptors
+    (possibly empty); the judge phase downloads the first image
+    and actually looks at it before reacting.
+    """
+    msg = msg if isinstance(msg, dict) else {}
+    out = []
+    for att in msg.get("attachments") or []:
+        if not isinstance(att, dict) or not att.get("url"):
+            continue
+        ctype = str(att.get("content_type") or "").lower()
+        fname = str(att.get("filename") or "").lower()
+        if ctype.startswith("image/") or fname.endswith(
+                IMAGE_EXTENSIONS):
+            out.append(att)
+    return out
+
+
+def has_image_attachment(msg):
+    return bool(image_attachments(msg))
+
+
 def is_content_less(msg):
     """No text and no non-text payload (あ〜る 2026-12-06 12:22)."""
     return (not (msg.get("content") or "").strip()
@@ -313,6 +361,7 @@ def build_context(snapshot_by_id, msg):
             "author_bot": bool(ref.get("author_bot", False)),
             "content": ref.get("content") or "",
             **content_metadata(ref),
+            "attachments": image_attachments(ref),
             "timestamp": ref.get("timestamp") or "",
         }}
     ref_id = msg.get("referenced_message_id")
@@ -330,6 +379,7 @@ def build_context(snapshot_by_id, msg):
         "author_bot": bool(original.get("author_bot", False)),
         "content": original.get("content") or "",
         **content_metadata(original),
+        "attachments": image_attachments(original),
         "timestamp": original.get("timestamp") or "",
     }}
 
@@ -594,7 +644,11 @@ def recent_metadata_entries(snapshot, config, limits, now):
             continue
         if not _has_required_role(msg, required_role_id):
             continue
-        if not (msg.get("content") or "").strip():
+        if not (msg.get("content") or "").strip() \
+                and not has_image_attachment(msg):
+            # Text-less posts stay out of the recent baseline,
+            # except image posts (spec 2026-12-06 23:49 JST):
+            # the woken judge views the image before reacting.
             continue
         kind = mention_kind(
             msg, snapshot_by_id, bot_id,
@@ -795,16 +849,27 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         if ts < max_start or ts > now:
             continue
         if not (msg.get("content") or "").strip():
-            # Random candidates still need text. A response-module
-            # trigger is not dropped solely for empty text: it may
+            # Random candidates still need text -- with one
+            # exception (spec 2026-12-06 23:49 JST, あ〜る): an
+            # image-only post is a valid random candidate, because
+            # the judge phase downloads and actually views the
+            # image and can answer with a reaction (which consumes
+            # no reply cap) and/or a text reply. Other text-less
+            # payloads (embed-only, sticker-only) stay excluded
+            # from the random pool. A response-module trigger is
+            # not dropped solely for empty text either: it may
             # carry attachments/embeds/stickers, and detail shows
             # that metadata. Empty-content triggers from before
             # the feedback-intake cutoff are historical backlog
             # (recorded in the feedback log), not reply candidates,
             # so enabling this cannot cause a reply flood.
-            if kind is None:
+            if kind is None and not has_image_attachment(msg):
                 continue
-            if (empty_content_cutoff is not None
+            # The backlog cutoff guards response-module triggers
+            # only; a random image candidate is fresh by the staged
+            # lookback and must not be dropped by it.
+            if (kind is not None
+                    and empty_content_cutoff is not None
                     and ts < empty_content_cutoff):
                 continue
         if kind is not None:
@@ -1020,6 +1085,10 @@ BRIEF_TARGET_KEYS = (
     "parent_id", "parent_name", "scope", "webhook_id", "component",
     "attachment_count", "embed_count", "sticker_count", "has_poll",
     "component_count",
+    # Image descriptors (url/content_type/filename) are metadata,
+    # not message text, so they survive --brief: the judge needs
+    # them to download and view the image (spec 2026-12-06 23:49).
+    "attachments",
 )
 
 
