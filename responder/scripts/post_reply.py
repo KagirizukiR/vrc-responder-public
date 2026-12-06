@@ -33,6 +33,14 @@ they are outside the hourly caps, the cooldown and the
 consecutive-reply limit, and consume nothing from any cap
 (cap_accounting.py counts kind="reply" posts only). A reaction
 and a text reply to the same message may coexist.
+A reply item may carry "forward_to_channel_id" (日記！ forwarded
+replies, あ〜る 2026-12-07 03:29 JST): the reply is then posted as
+a PLAIN message into that channel (ざつだん！) with the target
+message URL attached, never in place in 日記！, so the diary's
+archive character is preserved. It stays kind="reply" for ledger
+dedupe and the random caps, and the ledger post records
+forward_to_channel_id so selection does not count it in the
+consecutive-reply trailing run (exempt, あ〜る 2026-12-07 03:30).
 A reply item may carry "suppress_forward_fallback": true (content-
 less webhook-reply target, あ〜る 2026-12-06 12:22 JST): the plain
 in-place fallback still runs, but the ざつだん！ forward fallback
@@ -626,9 +634,31 @@ def main():
                     break
         fallback = ""
         posted_channel = channel_id
+        forward_to = str(item.get("forward_to_channel_id") or "")
+        if kind != "reply":
+            forward_to = ""
         try:
             if args.dry_run:
                 bot_message_id = f"dry-run-{target}"
+                if forward_to:
+                    posted_channel = forward_to
+                    fallback = "forwarded_reply"
+            elif forward_to and forward_to != channel_id:
+                # 日記！ forwarded reply: plain post into the
+                # forward channel with the target URL, never an
+                # in-place message_reference reply.
+                guild_id = str(item.get("guild_id")
+                               or config.get("guild_id") or "")
+                plain = content
+                if guild_id:
+                    url = (f"https://discord.com/channels/"
+                           f"{guild_id}/{channel_id}/{target}")
+                    if url not in plain:
+                        plain = f"{plain}\n対象: {url}"
+                bot_message_id = send_message(
+                    token, forward_to, plain)
+                posted_channel = forward_to
+                fallback = "forwarded_reply"
             elif kind == "transfer":
                 bot_message_id = send_message(
                     token, channel_id, content)
@@ -735,6 +765,9 @@ def main():
             "resend": bool(is_resend),
             "dry_run": bool(args.dry_run),
             **({"fallback": fallback} if fallback else {}),
+            **({"forward_to_channel_id": forward_to,
+                "target_channel_id": channel_id}
+               if forward_to else {}),
         })
         changed = True
         os.makedirs(args.archive_dir, exist_ok=True)

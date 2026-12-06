@@ -8,9 +8,21 @@ make_outbox.py.
 
 Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
 23:45 JST):
-  * target channels only (responder/config.json in the repo). Since
-    2026-12-05 23:45 the 日記！ channel is NOT a target (archive-heavy,
-    little active conversation), so it is not fetched either.
+  * target channels only (responder/config.json in the repo). The
+    日記！ channel was excluded 2026-12-05 (archive-heavy) but was
+    added back 2026-12-07 03:29 JST (あ〜る) with archive-preserving
+    handling: a reply to a 日記！ message is never posted in place;
+    it is forwarded into ざつだん！ with the target message URL (the
+    config channel entry carries reply_via_forward_channel_id, the
+    decision target is annotated forward_to_channel_id, and
+    post_reply.py posts plain into the forward channel). It counts
+    as a normal reply for ledger dedupe and the random caps, but is
+    exempt from the consecutive-reply limit (あ〜る 2026-12-07
+    03:30 JST, like response-module transfers): 日記 candidates are
+    never excluded by that rule and a forwarded diary reply landed
+    in ざつだん！ is not counted in the trailing run. 部室（別ゲー部）
+    (forum, 1541829247629533324) was added the same day; its threads
+    are reply targets exactly like ラウンジ threads.
   * human messages only: bot authors (including this bot itself) are
     never candidates
   * required role (spec change 2026-12-05 23:57 JST, corrected
@@ -50,7 +62,7 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     are allowed)
   * recent / periodic split (1.3 series, spec 2026-12-06 09:13
     JST, あ〜る): response-module triggers are first. Next, the
-    recent component searches only the six configured channels
+    recent component searches only the eight configured channels
     (1.31) for candidate metadata from the last hour (1.32), after
     human extraction (1.1) and role extraction (1.2). That
     metadata (never message text) is saved in
@@ -61,16 +73,32 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     saved into this seen baseline. Truly-new random candidates
     form the recent pool. If there are none, or the recent cap is
     full, selection falls back to the periodic component.
-  * periodic staged lookback: the periodic candidate search widens
-    stepwise through limits.lookback_stage_hours (default
-    [3, 6, 12, 24, 72, 168] hours). The first stage containing a
-    periodic candidate is the only periodic pool used. Truly-new
-    recent candidates are not also periodic candidates in the
-    same judge phase; once seen, a rejected or unchosen recent
-    candidate can resurface through the periodic pool later.
-    Nothing older than the last stage (7 days) is eligible.
-  * hourly caps (recent/periodic split 2026-12-06 09:13 JST):
-    recent 10/hour, periodic 5/hour, combined 15/hour. Caps apply
+  * periodic age bands (corrected spec 2026-12-07 02:16 JST,
+    あ〜る; supersedes the flat oldest-first queue briefly adopted
+    at 02:12 the same night and, before it, the staged lookback of
+    2026-12-05/06): periodic candidates are grouped by AGE into
+    bands whose edges are limits.periodic_band_edges_hours
+    (default [4, 6, 12, 24, 72, 168] hours -- the abolished staged
+    lookback's steps [3, 6, 12, 24, 72, 168] re-read with the
+    start moved to 4h and the direction flipped to age, i.e.
+    toward older posts). The bands are ages [4,6), [6,12),
+    [12,24), [24,72) and [72,168]. The YOUNGEST band containing
+    at least one candidate is the only periodic pool; selection
+    expands one band older only when every younger band is
+    empty. Within the chosen band the OLDEST candidate is picked
+    first (timestamp, then message id). Candidates younger than
+    the first edge (4h) are not yet periodic-eligible, and
+    nothing older than the last edge (168h = 7 days) is
+    eligible. The decision's stage_hours reports the chosen
+    band's upper edge. Truly-new recent candidates are not also
+    periodic candidates in the same judge phase; once seen, a
+    rejected or unchosen recent candidate can resurface through
+    the periodic pool later. The old stage boundaries also
+    survive as the stage_hours reporting value for mentions /
+    the snapshot index.
+  * hourly caps (recent/periodic split 2026-12-06 09:13 JST;
+    raised 2026-12-07 02:12 JST, あ〜る):
+    recent 30/hour, periodic 10/hour, combined 40/hour. Caps apply
     ONLY to automatic (random) replies, both counting and
     blocking. A mention/response trigger is answered even when
     every random cap is full. What counts is defined by the
@@ -146,7 +174,9 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     The emoji is the judge's choice: a unicode emoji, or a guild
     custom emoji ("name:id") from the snapshot's guild_emojis.
   * otherwise: with probability random_probability, pick one candidate
-    uniformly at random from the stage pool; with the remaining
+    uniformly at random from the recent pool (the periodic pool is
+    NOT random: it is the youngest non-empty age band above, oldest
+    first within the band); with the remaining
     probability, reply to nothing (0 replies is a normal outcome).
     random_probability is 1.0 since 2026-12-06 00:06 JST (あ〜る:
     no extra randomness; the cooldown and hourly cap control the
@@ -161,7 +191,7 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     end with two or more consecutive posts by this bot, so a
     random reply never becomes a third consecutive bot post.
     Exclusion happens during candidate collection, before the
-    staged lookback, so selection naturally falls back to another
+    periodic age bands, so selection naturally falls back to another
     text channel or to the voice channel. The VOICE channel
     (りびんぐ＆寝室 VC text chat) has no consecutive limit and
     is the unrestricted fallback. A human message after the bot
@@ -240,22 +270,29 @@ cap_accounting = _load_cap_accounting()
 DEFAULT_LIMITS = {
     # Fallbacks only; responder/config.json limits are the source
     # of truth and override these (recent/periodic split
-    # 2026-12-06 09:13 JST, あ〜る: recent 10/hour, periodic
-    # 5/hour, combined 15/hour; cooldown remains abolished).
+    # 2026-12-06 09:13 JST; caps raised 2026-12-07 02:12 JST,
+    # あ〜る: recent 30/hour, periodic 10/hour, combined 40/hour;
+    # cooldown remains abolished).
     "recent_search_hours": 1,
     "recent_reference_hours": 3,
-    "recent_max_posts_per_hour": 10,
-    "periodic_max_posts_per_hour": 5,
-    "combined_max_posts_per_hour": 15,
+    "recent_max_posts_per_hour": 30,
+    "periodic_max_posts_per_hour": 10,
+    "combined_max_posts_per_hour": 40,
     "cooldown_minutes": 0,
-    # Staged lookback windows in hours (subdivided 2026-12-06
-    # 04:24 JST, あ〜る): 3h -> 6h -> 12h -> 24h -> 72h -> 168h (7d).
-    "lookback_stage_hours": [3, 6, 12, 24, 72, 168],
+    # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
+    # あ〜る): band edges in hours of age. The youngest band with
+    # a candidate is the pool (expanding one band older at a
+    # time); within the band the oldest candidate is picked
+    # first. periodic_min_age_hours is the first edge, kept as a
+    # fallback for deriving the edges when the list is absent.
+    "periodic_min_age_hours": 4,
+    "periodic_band_edges_hours": [4, 6, 12, 24, 72, 168],
     # Random gate probability. Set to 1.0 (always passes) on
     # 2026-12-06 00:06 JST at あ〜る's direction: he does not want
     # extra randomness; frequency is controlled by the cooldown and
-    # the hourly cap instead. Which candidate is picked stays a
-    # uniform random choice from the stage pool.
+    # the hourly cap instead. Which recent candidate is picked stays
+    # a uniform random choice from the recent pool (the periodic
+    # pool is a band pool, not a random choice).
     "random_probability": 1.0,
     # Consecutive-reply limit for text channels (spec 2026-12-06
     # 06:31 JST, あ〜る): at most two consecutive bot posts; while
@@ -264,6 +301,18 @@ DEFAULT_LIMITS = {
     # responder/config.json limits override this fallback.
     "max_consecutive_text_replies": 2,
 }
+
+# Stage boundaries (hours). The staged lookback is abolished,
+# but these steps are re-read as the periodic AGE BAND edges
+# (corrected spec 2026-12-07 02:16 JST, あ〜る): the start moves
+# from 3h to 4h and the direction flips to age, giving the
+# default band edges [4, 6, 12, 24, 72, 168] (see
+# periodic_band_edges()). They also remain (a) the candidate
+# eligibility bound -- nothing older than the largest boundary
+# (168h = 7 days) is ever a candidate -- and (b) the stage_hours
+# reporting value for mention decisions and for
+# snapshot_scan.py's index display.
+STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
 
 
 def parse_ts(value):
@@ -503,7 +552,8 @@ def _channel_kind(msg, config_by_id):
     return "text"
 
 
-def consecutive_channel_states(snapshot, config, limits, now, bot_id):
+def consecutive_channel_states(snapshot, config, limits, now, bot_id,
+                               ignore_message_ids=None):
     """Trailing consecutive bot-post count per actual channel.
 
     Returns {channel_id: state} where state carries metadata only
@@ -522,8 +572,15 @@ def consecutive_channel_states(snapshot, config, limits, now, bot_id):
         limit = int(limits.get("max_consecutive_text_replies", 2))
     except (TypeError, ValueError):
         limit = 2
+    ignore_ids = {str(x) for x in (ignore_message_ids or [])}
     grouped = {}
     for msg in snapshot.get("messages", []):
+        if str(msg.get("id")) in ignore_ids:
+            # A forwarded 日記！ reply landed in ざつだん！ is not
+            # counted in the consecutive trailing run (あ〜る
+            # 2026-12-07 03:30 JST); it neither extends nor breaks
+            # the run, so it is dropped from the sequence entirely.
+            continue
         try:
             ts = parse_ts(msg["timestamp"])
         except (KeyError, ValueError):
@@ -604,7 +661,7 @@ def snapshot_identity(snapshot):
 def recent_metadata_entries(snapshot, config, limits, now):
     """1.31/1.32 + 1.1/1.2: recent candidate metadata, no text.
 
-    Only the six configured channels (threads inherit their
+    Only the eight configured channels (threads inherit their
     parent), only the last recent_search_hours, only human
     role-holders, and never response-module triggers. Ledger and
     consecutive-reply state deliberately do not filter this
@@ -765,20 +822,20 @@ def collect_candidates(snapshot, ledger, config, limits, now,
       kinds -- {message id: mention kind} for the mention-class
         subset (see mention_kind())
       snapshot_by_id -- {message id: message} for context lookups
-      stages -- the sorted lookback stage hours in force
+      stages -- the stage boundaries in force (eligibility bound
+        and reporting only since 2026-12-07; they no longer drive
+        selection)
       channel_states -- consecutive-reply state per actual channel
         (see consecutive_channel_states()); random candidates in a
         blocked text channel are already excluded here, before
-        staged selection, while mentions remain eligible
+        selection, while mentions remain eligible
 
     decide() is the only decision maker; snapshot_scan.py reuses
     this so its metadata index can never drift from the decision
     rules (spec 2026-12-06 04:24).
     """
     target_channels = {str(c["id"]) for c in config.get("channels", [])}
-    stages = sorted(
-        int(h) for h in limits.get("lookback_stage_hours") or [168]
-    )
+    stages = sorted(STAGE_BOUNDARIES_HOURS)
     snapshot_by_id = {
         str(m.get("id")): m for m in snapshot.get("messages", [])
     }
@@ -790,8 +847,18 @@ def collect_candidates(snapshot, ledger, config, limits, now,
     notes_cfg = config.get("notes") or {}
     notes_channel_id = str(notes_cfg.get("channel_id") or "")
     notes_webhook_id = str(notes_cfg.get("webhook_id") or "")
+    config_by_id = {
+        str(c.get("id")): c for c in config.get("channels", [])
+    }
+    forwarded_bot_ids = {
+        str(post.get("bot_message_id"))
+        for post in ledger.get("posts", [])
+        if post.get("forward_to_channel_id")
+        and post.get("bot_message_id")
+    }
     channel_states = consecutive_channel_states(
-        snapshot, config, limits, now, bot_id)
+        snapshot, config, limits, now, bot_id,
+        ignore_message_ids=forwarded_bot_ids)
     kinds = {}
 
     replied = {str(x) for x in ledger.get("replied_message_ids", [])}
@@ -866,8 +933,9 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             if kind is None and not has_image_attachment(msg):
                 continue
             # The backlog cutoff guards response-module triggers
-            # only; a random image candidate is fresh by the staged
-            # lookback and must not be dropped by it.
+            # only; a random image candidate's eligibility is set
+            # by the periodic age bands (or the recent diff),
+            # never by this trigger backlog cutoff.
             if (kind is not None
                     and empty_content_cutoff is not None
                     and ts < empty_content_cutoff):
@@ -897,13 +965,19 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             continue
         # Consecutive-reply limit (spec 2026-12-06 06:31 JST):
         # a text channel already ending with two consecutive bot
-        # posts contributes no random candidates, so staged
+        # posts contributes no random candidates, so periodic
         # selection falls back to another channel (the voice
         # channel is never blocked). Mentions returned above and
         # are exempt.
-        state = channel_states.get(str(msg.get("channel_id") or ""))
-        if state and state.get("blocked"):
-            continue
+        # Forwarded-reply channels (日記！ -> ざつだん！) are exempt
+        # from the consecutive-reply limit (あ〜る 2026-12-07
+        # 03:30 JST): their candidates are never dropped by it.
+        home_cfg = config_by_id.get(str(home_id)) or {}
+        if not home_cfg.get("reply_via_forward_channel_id"):
+            state = channel_states.get(
+                str(msg.get("channel_id") or ""))
+            if state and state.get("blocked"):
+                continue
         candidates.append((ts, msg))
 
     return candidates, kinds, snapshot_by_id, stages, channel_states
@@ -915,6 +989,76 @@ def _stage_of(ts, stages, now):
         if ts >= now - timedelta(hours=hours):
             return hours
     return None
+
+
+def periodic_band_edges(limits):
+    """Age-band edges (hours) for periodic selection.
+
+    Corrected spec 2026-12-07 02:16 JST (あ〜る): the abolished
+    staged lookback's steps [3, 6, 12, 24, 72, 168] re-read with
+    the start moved to 4h and the direction flipped to age.
+    responder/config.json may override the list via
+    limits.periodic_band_edges_hours; when the list is absent the
+    edges are derived from limits.periodic_min_age_hours (the
+    first edge) plus the stage boundaries above it.
+    """
+    edges = limits.get("periodic_band_edges_hours")
+    if not edges:
+        min_age = limits.get("periodic_min_age_hours", 4)
+        edges = [min_age] + [
+            h for h in STAGE_BOUNDARIES_HOURS if h > min_age]
+    return sorted(edges)
+
+
+def periodic_band_pool(candidates, edges, now):
+    """Group periodic candidates into age bands and return the
+    youngest non-empty band as (band_upper_edge_hours, queue).
+
+    Bands are the age intervals [edges[i], edges[i+1]) plus the
+    final closed band [edges[-2], edges[-1]]. Candidates younger
+    than edges[0] or older than edges[-1] are ineligible. The
+    queue is oldest-first (timestamp, then message id), so the
+    band is worked through from its oldest post. Returns None
+    when no band holds a candidate.
+    """
+    if len(edges) < 2:
+        return None
+    by_band = {}
+    for ts, msg in candidates:
+        age_hours = (now - ts).total_seconds() / 3600.0
+        if age_hours < edges[0] or age_hours > edges[-1]:
+            continue
+        band = len(edges) - 2
+        for i in range(len(edges) - 1):
+            if edges[i] <= age_hours < edges[i + 1]:
+                band = i
+                break
+        by_band.setdefault(band, []).append((ts, msg))
+    if not by_band:
+        return None
+    band = min(by_band)
+    queue = sorted(
+        by_band[band],
+        key=lambda p: (p[0], str(p[1].get("id"))))
+    return edges[band + 1], queue
+
+
+def annotate_forward_target(target, config):
+    """Mark a chosen target whose home channel replies via forward.
+
+    日記！ (config reply_via_forward_channel_id) replies are posted
+    into ざつだん！ instead of in place (あ〜る 2026-12-07 03:29
+    JST). The annotation travels decision -> judge worker ->
+    make_outbox.py --forward-to-channel-id -> post_reply.py.
+    """
+    home_id = _home_channel_id(target)
+    for channel in config.get("channels", []):
+        if str(channel.get("id")) == home_id:
+            forward_id = channel.get("reply_via_forward_channel_id")
+            if forward_id:
+                target["forward_to_channel_id"] = str(forward_id)
+            break
+    return target
 
 
 def decide(snapshot, ledger, config, now, rng, probability,
@@ -980,6 +1124,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if mentions and selection_mode != "periodic":
         ts, chosen = mentions[0]
         target, ctx = with_context(snapshot_by_id, chosen)
+        annotate_forward_target(target, config)
         kind = kinds[str(chosen.get("id"))]
         target["component"] = "response"
         target["reply_to_bot"] = kind == "reply_to_bot"
@@ -1025,6 +1170,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
                               "recent_search_hours", 1))
         target, ctx = with_context(
             snapshot_by_id, rng.choice(recent_pool))
+        annotate_forward_target(target, config)
         target["component"] = "recent"
         return result(
             "reply", "random", component="recent",
@@ -1048,26 +1194,30 @@ def decide(snapshot, ledger, config, now, rng, probability,
         if selection_mode == "periodic"
         or str(msg.get("id")) not in effective_new_ids
     ]
-    for stage_hours in stages:
-        stage_start = now - timedelta(hours=stage_hours)
-        pool = [msg for ts, msg in periodic_candidates
-                if ts >= stage_start]
-        if not pool:
-            continue
+    # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
+    # あ〜る): start from the youngest band (ages from
+    # periodic_band_edges_hours[0], default 4h); only when every
+    # younger band is empty does selection expand one band older.
+    # Within the chosen band the OLDEST candidate is picked.
+    banded = periodic_band_pool(
+        periodic_candidates, periodic_band_edges(limits), now)
+    if banded:
+        band_ceiling, queue = banded
         if cap_counts["periodic"] >= limits[
                 "periodic_max_posts_per_hour"]:
             return result("none", "hourly_cap",
                           component="periodic",
-                          stage_hours=stage_hours)
+                          stage_hours=band_ceiling)
         if rng.random() >= limits["random_probability"]:
             return result("none", "random_gate",
                           component="periodic",
-                          stage_hours=stage_hours)
-        target, ctx = with_context(snapshot_by_id, rng.choice(pool))
+                          stage_hours=band_ceiling)
+        target, ctx = with_context(snapshot_by_id, queue[0][1])
+        annotate_forward_target(target, config)
         target["component"] = "periodic"
         return result(
             "reply", "random", component="periodic",
-            stage_hours=stage_hours, target=target, context=ctx)
+            stage_hours=band_ceiling, target=target, context=ctx)
 
     if recent_pool:
         return result("none", "hourly_cap", component="recent",
@@ -1083,6 +1233,7 @@ BRIEF_TARGET_KEYS = (
     "referenced_webhook_id", "reply_ping",
     "referenced_message_id", "is_thread",
     "parent_id", "parent_name", "scope", "webhook_id", "component",
+    "forward_to_channel_id",
     "attachment_count", "embed_count", "sticker_count", "has_poll",
     "component_count",
     # Image descriptors (url/content_type/filename) are metadata,
@@ -1130,7 +1281,9 @@ def main():
         "--selection-mode", choices=("all", "recent", "periodic"),
         default="all",
         help="recent = response triggers + truly-new recent only; "
-             "periodic = staged periodic only (no response/recent, "
+             "periodic = periodic age bands only (youngest "
+             "non-empty age band from periodic_band_edges_hours, "
+             "oldest first within the band; no response/recent, "
              "and the recent metadata log is not touched)")
     parser.add_argument("--brief", action="store_true",
                         help="metadata-only output (no message text)")

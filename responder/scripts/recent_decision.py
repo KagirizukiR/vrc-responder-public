@@ -23,7 +23,11 @@ TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
                # Image descriptors (metadata, not text): the woken
                # judge needs them to download and view an image
                # post before reacting (spec 2026-12-06 23:49 JST).
-               "attachments")
+               "attachments",
+               # 日記！ forwarded reply landing channel (spec
+               # 2026-12-07 03:29 JST): the woken judge must queue
+               # the reply via make_outbox --forward-to-channel-id.
+               "forward_to_channel_id")
 
 
 def main():
