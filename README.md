@@ -1,7 +1,6 @@
 # vrc-responder-public
 
-Public shell repository for the Discord bunshin bot's **recent-reply
-component**. This repo holds **code only** — workflows and responder
+Public shell repository for the Discord bunshin bot's **recent-reply and posting components**. This repo holds **code only** — workflows and responder
 scripts. It must never contain data: no snapshots, no message bodies,
 no ledger, no logs. All data lives in the private repository
 `KagirizukiR/vrc-news-discord`, which remains the canonical store
@@ -15,6 +14,8 @@ repos get unlimited standard-runner minutes, so the scheduled
 computation moved here; the data did not.
 
 ## How it works
+
+### Recent component
 
 The workflow is triggered primarily by the VM-side hook acting as a
 timer (timer model, approved 2026-12-07): every 3 minutes the hook
@@ -35,13 +36,25 @@ Each run:
    `recent_decision.py` (deterministic set operations — response
    triggers + truly-new recent candidates only; no LLM, no reply text
    is created here).
-4. Commits the new snapshot, the recent metadata log and
+4. Prunes the private working tree to the newest 48 snapshots
+   (older bodies remain in git history), then commits the new snapshot, the recent metadata log and
    `responder/recent/decision.json` back to the **private** repo.
    Snapshot bodies exist only in the runner's memory and in the
    private repo.
 
 The VM-side hook watches `decision.json` in the private repo and
 wakes an LLM only when it carries a new `decision=reply`.
+
+### Posting component
+
+Posting also moved here (2026-12-07). The VM hook pushes a request
+under `post-requests/` when the private outbox is non-empty; a
+`*/30` schedule is insurance. Each run checks out the private data
+repo, copies the responder scripts in as runtime code, posts every
+pending outbox file with the bot token, and commits the ledger /
+posted / failed / outbox changes back to the private repo. The
+private `responder-post.yml` is manual-only spare capacity and must
+not be run in parallel with this workflow.
 
 ## Setup (owner steps)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Choose at most one reply target from a snapshot (Muse cron side).
+"""Choose at most one reply target from a snapshot (Muse worker side).
 
-Pure decision logic, no network, no credentials. The cron agent runs
+Pure decision logic, no network, no credentials. The worker agent runs
 this, and if a target is chosen, writes the actual reply text itself
 (in あ〜る's bunshin-like casual tone) and queues it with
 make_outbox.py.
@@ -120,7 +120,7 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
   * reply context (spec change 2026-12-06 00:15 JST): when the chosen
     target is itself a reply to another message, the result carries a
     "context" object with the referenced (original) message's author
-    and content, so the cron agent writing the reply text can read
+    and content, so the worker agent writing the reply text can read
     the original message, not just the reply that mentioned the bot.
     The context comes from the snapshot message's embedded
     "referenced_message" (populated by fetch_messages.py from the
@@ -199,7 +199,7 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     like the role filter and hourly cap.
 
   * two-stage reading (spec change 2026-12-06 04:24 JST, あ〜る):
-    the cron agent no longer reads a whole snapshot (about 2,700
+    the worker agent no longer reads a whole snapshot (about 2,700
     messages with full text -- the bulk of the judge phase's token
     cost). snapshot_scan.py (same directory) provides an index
     mode (metadata-only candidate index, NO message text) and a
@@ -391,7 +391,7 @@ def is_content_less(msg):
 def build_context(snapshot_by_id, msg):
     """Return the reply context for a target message, or None.
 
-    If the target is a reply to another message, the cron agent needs
+    If the target is a reply to another message, the worker agent needs
     the original message as context. Prefer the embedded
     referenced_message (fetch side); fall back to a message with the
     referenced id in the same snapshot. An unresolved reference is

@@ -58,6 +58,7 @@ concurrency:
 jobs:
   recent:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout code (this public repo)
         uses: actions/checkout@v4
@@ -68,6 +69,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 0
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
 
@@ -92,10 +95,23 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add responder/inbox responder/recent
+          # Retention: keep the newest 48 snapshots in the working
+          # tree (about 2.4h at the 3-minute cadence). Older bodies
+          # remain in git history; this only bounds clone size.
+          ls responder/inbox/snapshot-*.json 2>/dev/null | sort | head -n -48 | xargs -r rm -f
+          git checkout -- responder/scripts
+          mkdir -p responder/inbox responder/recent
+          touch responder/recent/metadata_log.json responder/recent/decision.json
+          git add responder/inbox responder/recent/metadata_log.json responder/recent/decision.json
           if git diff --cached --quiet; then
             echo "no changes"
           else
             git commit -m "Responder recent decision [skip ci]"
-            git push
+            for attempt in 1 2 3 4 5; do
+              if git push origin HEAD:main; then break; fi
+              if [ "$attempt" = 5 ]; then echo "commit-back push failed after 5 attempts" >&2; exit 1; fi
+              git fetch origin main
+              git rebase origin/main
+              sleep $((attempt * 2))
+            done
           fi

@@ -4,7 +4,7 @@
 Single source of truth for "what counts against the hourly cap",
 used by BOTH layers:
   * responder/scripts/post_reply.py (Actions side, posting guard)
-  * select_target.py (Muse cron side, candidate selection; it loads
+  * select_target.py (Muse worker side, candidate selection; it loads
     this file from the repo checkout)
 
 Rules (spec changes 2026-12-06 03:00 and 03:02 JST, あ〜る;

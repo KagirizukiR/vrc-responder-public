@@ -3,7 +3,7 @@
 
 Runs ONLY inside GitHub Actions, where the bot token is available as the
 DISCORD_BOT_TOKEN secret. Input is one or more outbox JSON files written
-by the Muse cron, each shaped as:
+by the Muse worker, each shaped as:
 
   {
     "kind": "reply" | "transfer",

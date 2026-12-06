@@ -7,7 +7,7 @@ never sees the token.
 
 For each configured channel, GET /channels/{id}/messages?limit=N with the
 bot token, normalise the result, and write one snapshot JSON file to
-responder/inbox/. The Muse cron later pulls the snapshot and decides
+responder/inbox/. The VM hook/worker later pulls the snapshot and decides
 whether/what to reply.
 
 Role information (spec change 2026-12-05 23:57 JST, corrected 23:58:
