@@ -16,7 +16,16 @@ computation moved here; the data did not.
 
 ## How it works
 
-Every 5 minutes (schedule) the workflow:
+The workflow is triggered primarily by the VM-side hook acting as a
+timer (timer model, approved 2026-12-07): every 3 minutes the hook
+unconditionally pushes a request file under `fetch-requests/` in
+this repo, and that push starts a run. The `*/5` schedule is kept
+only as insurance in case the VM/hook is down (GitHub schedule
+firing was thinned to roughly one run per hour in practice). The
+old freshness fallback — fire only when the latest snapshot was
+stale — is abolished; the timer never inspects snapshot age.
+
+Each run:
 
 1. Checks out this repo (code) and the private data repo side by side.
 2. Copies `responder/scripts/*.py` into the private checkout (the
@@ -52,8 +61,10 @@ wakes an LLM only when it carries a new `decision=reply`.
    "Responder recent decision" commit lands in the private repo.
 5. Only after that confirmation, remove the `schedule:` trigger from
    the private repo's own `responder-recent.yml` (keep its push
-   trigger for the freshness fallback) and note the switch in the
-   private repo's MODULES.md / update log.
+   trigger as a spare receiver) and note the switch in the
+   private repo's MODULES.md / update log. (Done 2026-12-06;
+   superseded by the timer model on 2026-12-07, where the VM hook
+   pushes fetch requests to THIS repo instead.)
 
 ## Security notes
 

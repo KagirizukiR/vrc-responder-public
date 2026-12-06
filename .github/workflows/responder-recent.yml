@@ -6,6 +6,17 @@ name: Responder recent component (public shell)
 # removes the private repo's 2,000 Actions-minutes/month ceiling and
 # keeps the */5 cadence meaningful.
 #
+# Timer model (approved by the owner 2026-12-07 00:29 JST): the
+# primary trigger is now a fetch-request PUSH from the VM hook
+# (responder-detector). The hook acts as a plain timer: every
+# 3 minutes it unconditionally commits and pushes a request file
+# under fetch-requests/ in THIS repo, and that push starts this
+# workflow. GitHub's schedule firing was thinned to roughly one run
+# per hour in practice, so the */5 schedule below is kept only as
+# insurance in case the VM/hook is down; workflow_dispatch likewise.
+# The old freshness fallback (fire only when the latest snapshot was
+# stale) is abolished — the timer never inspects snapshot age.
+#
 # Each run:
 #   1. checks out this repo (code) and the PRIVATE data repo
 #      (KagirizukiR/vrc-news-discord) side by side,
@@ -22,6 +33,17 @@ name: Responder recent component (public shell)
 #                         KagirizukiR/vrc-news-discord ONLY, with expiry
 
 on:
+  # Primary trigger (timer model, 2026-12-07): the VM hook pushes a
+  # fetch-request file every 3 minutes. This workflow's own commits
+  # land in the PRIVATE repo, never here, and request files are only
+  # ever added by the hook — so this can never loop.
+  push:
+    branches:
+      - main
+    paths:
+      - "fetch-requests/**"
+  # Insurance only: schedule firing is best-effort and was thinned to
+  # ~1/hour in practice; it covers the case where the VM hook is down.
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
