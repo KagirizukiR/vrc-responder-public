@@ -1,0 +1,112 @@
+name: Responder post reply (public shell)
+
+# Posting moved from the PRIVATE repo to this PUBLIC shell
+# (approved by the owner 2026-12-07 03:08 JST): the private repo's
+# responder-post workflow consumed the private 2,000 Actions
+# minutes/month pool on every outbox push and every 30-minute
+# failsafe sweep. Public runners are free and unlimited, so the
+# post path now lives here, next to responder-recent.
+#
+# Triggers:
+#   * PRIMARY: a post-request PUSH from the VM hook
+#     (responder-detector). Whenever the private repo's
+#     responder/outbox/ holds unposted files, the hook mechanically
+#     commits and pushes a request file under post-requests/ in
+#     THIS repo (no LLM, no tokens). See the hook script.
+#   * INSURANCE: the */30 schedule below sweeps the outbox even if
+#     the VM/hook is down (the failsafe sweep semantics are
+#     unchanged: EVERY pending outbox file is processed on every
+#     run, and the ledger guard in post_reply.py makes
+#     re-processing safe -- no duplicates).
+#   * workflow_dispatch for manual runs.
+#
+# Each run:
+#   1. checks out this repo (code) and the PRIVATE data repo
+#      (KagirizukiR/vrc-news-discord) side by side,
+#   2. copies the responder scripts into the private checkout,
+#   3. posts every pending responder/outbox/*.json with the bot
+#      token (message_reference replies, reactions, transfers),
+#   4. commits the ledger / posted / failed / outbox changes back
+#      to the PRIVATE repo. Message bodies exist only in the
+#      runner's memory and in the private repo -- never here.
+#
+# Required secrets in THIS repo (both already registered for
+# responder-recent):
+#   DISCORD_BOT_TOKEN   - the Discord bot token (posting here)
+#   PRIVATE_REPO_TOKEN  - fine-grained PAT, contents:write on
+#                         KagirizukiR/vrc-news-discord ONLY, with expiry
+#
+# The private repo's own responder-post.yml keeps workflow_dispatch
+# only (its push/schedule triggers were removed at the move), so
+# the two can never post the same file in parallel; the ledger
+# guard remains the failsafe dedupe of last resort.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "post-requests/**"
+  schedule:
+    # Failsafe sweep insurance (see header).
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: responder-post
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code (this public repo)
+        uses: actions/checkout@v4
+        with:
+          path: code
+
+      - name: Checkout private data repo
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+
+      - name: Install responder scripts into the private checkout
+        run: cp code/responder/scripts/*.py data/responder/scripts/
+
+      - name: Post all pending outbox files
+        working-directory: data
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          shopt -s nullglob
+          FILES=(responder/outbox/*.json)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No pending outbox files."
+            exit 0
+          fi
+          echo "Pending outbox files: ${FILES[*]}"
+          python3 responder/scripts/post_reply.py "${FILES[@]}"
+
+      - name: Commit ledger and archive to the private repo
+        if: always()
+        working-directory: data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # responder/failed may not exist yet in the checkout (it is
+          # created lazily by post_reply.py). `git add` on a missing
+          # pathspec is fatal -- create the directories first.
+          mkdir -p responder/state responder/posted responder/failed responder/outbox
+          git add responder/state responder/posted responder/failed responder/outbox
+          if git diff --cached --quiet; then
+            echo "responder state unchanged"
+          else
+            git commit -m "Responder ledger update [skip ci]"
+            git pull --rebase
+            git push
+          fi

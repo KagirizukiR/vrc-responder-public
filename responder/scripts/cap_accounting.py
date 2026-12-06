@@ -11,8 +11,9 @@ Rules (spec changes 2026-12-06 03:00 and 03:02 JST, あ〜る;
 recent/periodic split 2026-12-06 09:13 JST):
   * The hourly caps apply ONLY to random (automatic) replies --
     both what is counted and what is blocked. Recent replies are
-    capped at 10/hour, periodic replies at 5/hour, and the two
-    together at 15/hour (config limits.recent_max_posts_per_hour /
+    capped at 30/hour, periodic replies at 10/hour, and the two
+    together at 40/hour (caps raised 2026-12-07 02:12 JST, あ〜る;
+    config limits.recent_max_posts_per_hour /
     periodic_max_posts_per_hour / combined_max_posts_per_hour).
     Attribution is the ledger post's "component" field ("recent" or
     "periodic"); legacy random posts without attribution count as
@@ -51,7 +52,8 @@ recent/periodic split 2026-12-06 09:13 JST):
   * Reactions (kind="reaction", spec 2026-12-06 23:49 JST, あ〜る)
     are not replies either: a reaction-only response to an image
     post consumes NOTHING from the recent / periodic / combined
-    caps. Rationale: a reaction posts no message into the channel
+    caps (30 / 10 / 40 per hour since 2026-12-07 02:12 JST).
+    Rationale: a reaction posts no message into the channel
     (no noise, no consecutive-post run, nothing for the crew to
     scroll past), so the flood the caps exist to prevent cannot
     happen; counting it would only suppress the lightweight
