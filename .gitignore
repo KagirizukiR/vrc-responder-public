@@ -1,0 +1,9 @@
+# Data must never land in this public repo.
+responder/inbox/
+responder/recent/
+responder/state/
+responder/outbox/
+responder/posted/
+responder/failed/
+responder/config.json
+*.log

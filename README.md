@@ -1,0 +1,66 @@
+# vrc-responder-public
+
+Public shell repository for the Discord bunshin bot's **recent-reply
+component**. This repo holds **code only** — workflows and responder
+scripts. It must never contain data: no snapshots, no message bodies,
+no ledger, no logs. All data lives in the private repository
+`KagirizukiR/vrc-news-discord`, which remains the canonical store
+(ledger / outbox / snapshots).
+
+## Why this repo exists
+
+GitHub Actions minutes on the private repo are capped (2,000/month),
+which cannot sustain a 5-minute fetch + decision cadence. Public
+repos get unlimited standard-runner minutes, so the scheduled
+computation moved here; the data did not.
+
+## How it works
+
+Every 5 minutes (schedule) the workflow:
+
+1. Checks out this repo (code) and the private data repo side by side.
+2. Copies `responder/scripts/*.py` into the private checkout (the
+   scripts resolve `responder/config.json` relative to their own
+   location, so they must run inside the private tree).
+3. Runs `fetch_messages.py` with the bot token, then
+   `recent_decision.py` (deterministic set operations — response
+   triggers + truly-new recent candidates only; no LLM, no reply text
+   is created here).
+4. Commits the new snapshot, the recent metadata log and
+   `responder/recent/decision.json` back to the **private** repo.
+   Snapshot bodies exist only in the runner's memory and in the
+   private repo.
+
+The VM-side hook watches `decision.json` in the private repo and
+wakes an LLM only when it carries a new `decision=reply`.
+
+## Setup (owner steps)
+
+1. Create this repository as **public** under `KagirizukiR`
+   (name: `vrc-responder-public`) and push this scaffold.
+2. Create a fine-grained personal access token:
+   - Resource owner: `KagirizukiR`
+   - Repository access: only `vrc-news-discord`
+   - Permissions: Contents — Read and write
+   - Set an expiry date.
+3. In **this** repo's Settings → Secrets and variables → Actions, add:
+   - `DISCORD_BOT_TOKEN` — the same bot token used by the private
+     repo's workflows.
+   - `PRIVATE_REPO_TOKEN` — the fine-grained PAT from step 2.
+4. Run the workflow once manually (Actions → "Responder recent
+   component (public shell)" → Run workflow) and confirm a
+   "Responder recent decision" commit lands in the private repo.
+5. Only after that confirmation, remove the `schedule:` trigger from
+   the private repo's own `responder-recent.yml` (keep its push
+   trigger for the freshness fallback) and note the switch in the
+   private repo's MODULES.md / update log.
+
+## Security notes
+
+- Secrets are never readable from a public repo; scheduled workflows
+  run only from the default branch, and fork PRs receive no secrets.
+- The PAT is scoped to one repository's contents with an expiry; if
+  it ever leaks, the blast radius is write access to that one repo —
+  revoke and re-issue.
+- Never commit `responder/config.json`, snapshots, or any data file
+  here. Config (channel IDs etc.) stays in the private repo.

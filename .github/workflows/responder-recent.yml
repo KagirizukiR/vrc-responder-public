@@ -1,0 +1,76 @@
+name: Responder recent component (public shell)
+
+# Split design (approved by the owner 2026-12-06 22:30 JST):
+# this PUBLIC repository holds code only — no snapshots, no ledger, no
+# logs. Scheduled runs are free and unlimited on public repos, which
+# removes the private repo's 2,000 Actions-minutes/month ceiling and
+# keeps the */5 cadence meaningful.
+#
+# Each run:
+#   1. checks out this repo (code) and the PRIVATE data repo
+#      (KagirizukiR/vrc-news-discord) side by side,
+#   2. copies the responder scripts into the private checkout,
+#   3. fetches a fresh snapshot with the bot token and computes the
+#      recent decision (set operations only, no LLM),
+#   4. commits snapshot / metadata log / decision.json back to the
+#      PRIVATE repo. Message bodies exist only in the runner's memory
+#      and in the private repo — never in this public repo.
+#
+# Required secrets in THIS repo:
+#   DISCORD_BOT_TOKEN   - the Discord bot token (read messages only here)
+#   PRIVATE_REPO_TOKEN  - fine-grained PAT, contents:write on
+#                         KagirizukiR/vrc-news-discord ONLY, with expiry
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: responder-recent
+  cancel-in-progress: false
+
+jobs:
+  recent:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code (this public repo)
+        uses: actions/checkout@v4
+        with:
+          path: code
+
+      - name: Checkout private data repo
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+
+      - name: Install responder scripts into the private checkout
+        run: cp code/responder/scripts/*.py data/responder/scripts/
+
+      - name: Fetch recent messages with the bot token
+        working-directory: data
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: python3 responder/scripts/fetch_messages.py
+
+      - name: Compute the recent decision (set operations only)
+        working-directory: data
+        run: python3 responder/scripts/recent_decision.py
+
+      - name: Commit results to the private repo
+        working-directory: data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add responder/inbox responder/recent
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "Responder recent decision [skip ci]"
+            git push
+          fi
