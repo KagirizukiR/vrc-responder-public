@@ -60,7 +60,10 @@ jobs:
 
       - name: Compute the recent decision (set operations only)
         working-directory: data
-        run: python3 responder/scripts/recent_decision.py
+        run: |
+          SNAPSHOT=$(ls responder/inbox/snapshot-*.json | tail -n 1)
+          echo "snapshot: $SNAPSHOT"
+          python3 responder/scripts/recent_decision.py --snapshot "$SNAPSHOT"
 
       - name: Commit results to the private repo
         working-directory: data
