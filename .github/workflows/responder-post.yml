@@ -107,6 +107,11 @@ jobs:
             echo "responder state unchanged"
           else
             git commit -m "Responder ledger update [skip ci]"
-            git pull --rebase
-            git push
+            # Explicit remote/branch: the data checkout may have no
+            # upstream tracking configured, which made a plain
+            # `git pull --rebase` fail on 2026-12-07 (the reply
+            # posted but the ledger never came back). Explicit
+            # forms work on a branch and in detached HEAD alike.
+            git pull --rebase origin main
+            git push origin HEAD:main
           fi
