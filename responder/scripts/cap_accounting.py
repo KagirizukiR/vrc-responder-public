@@ -97,6 +97,12 @@ def new_incidents(ledger, now):
         str(i.get("target_message_id", ""))
         for i in ledger.get("duplicate_incidents", [])
     }
+    try:
+        import third_structure
+        recorded |= {t for t in duplicate_targets(ledger)
+                     if third_structure.re_replyable(ledger, t)}
+    except ImportError:
+        pass
     incidents = []
     for target in sorted(duplicate_targets(ledger)):
         if target in recorded:
@@ -125,6 +131,13 @@ def counted_random_posts(ledger):
     exactly once. Mentions, resends, and every post belonging to a
     duplicate-incident target are excluded."""
     dup = duplicate_targets(ledger)
+    # 再返信可で許可された2回目の投稿は重複事故ではない。
+    try:
+        import third_structure
+        dup = {t for t in dup
+               if not third_structure.re_replyable(ledger, t)}
+    except ImportError:
+        pass
     counted = []
     for post in ledger.get("posts", []):
         if post.get("kind", "reply") != "reply":
@@ -147,19 +160,21 @@ def post_component(post):
     written before the split, is periodic-side.
     """
     component = post.get("component")
-    return component if component in ("recent", "longterm") \
+    return component if component in ("recent", "longterm", "post") \
         else "periodic"
 
 
 def random_posts_last_hour_by_component(ledger, now):
     """Counted random posts in the last hour, split by component."""
     cutoff = now - CAP_WINDOW
-    counts = {"recent": 0, "periodic": 0, "longterm": 0, "total": 0}
+    counts = {"recent": 0, "periodic": 0, "longterm": 0, "post": 0, "total": 0}
     for post in counted_random_posts(ledger):
         try:
-            if parse_ts(post["posted_at"]) < cutoff:
-                continue
+            ts = parse_ts(post["posted_at"])
         except (KeyError, ValueError):
+            continue
+        # 上限窓は (now-60m, now]。未来の記録は数えない。
+        if ts <= cutoff or ts > now:
             continue
         counts[post_component(post)] += 1
         counts["total"] += 1
@@ -189,3 +204,36 @@ def last_counted_random_time(ledger):
         if latest is None or ts > latest:
             latest = ts
     return latest
+
+
+def cap_status_from_counts(counts, limits=None):
+    """B2上限式の正本: 直近+投稿<=30/h、定期+直近<=20/h、
+    合算<=40/h（長期専用上限なし・応答制限なし）。"""
+    limits = limits or {}
+    c = counts or {}
+    rp = limits.get("recent_post_max_per_hour", 30)
+    pr = limits.get("periodic_recent_max_per_hour", 20)
+    combined = limits.get("combined_max_posts_per_hour", 40)
+    return {
+        "recent_post": c.get("recent", 0) + c.get("post", 0),
+        "recent_post_cap": rp,
+        "periodic_recent": c.get("periodic", 0) + c.get("recent", 0),
+        "periodic_recent_cap": pr,
+        "combined": c.get("total", 0),
+        "combined_cap": combined,
+        "recent_blocked": c.get("recent", 0) + c.get("post", 0) >= rp
+        or c.get("periodic", 0) + c.get("recent", 0) >= pr
+        or c.get("total", 0) >= combined,
+        "periodic_blocked": c.get("periodic", 0)
+        + c.get("recent", 0) >= pr or c.get("total", 0) >= combined,
+        "post_blocked": c.get("recent", 0) + c.get("post", 0) >= rp
+        or c.get("total", 0) >= combined,
+        "longterm_blocked": c.get("total", 0) >= combined,
+        "response_blocked": False,
+    }
+
+
+def cap_status_b2(ledger, now, limits=None):
+    counts = random_posts_last_hour_by_component(ledger, now)
+    return {"counts": counts,
+            **cap_status_from_counts(counts, limits)}

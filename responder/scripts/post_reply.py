@@ -124,6 +124,7 @@ API_BASE = "https://discord.com/api/v10"
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import cap_accounting  # noqa: E402  (shared with select_target.py)
+import third_structure  # noqa: E402
 CONFIG_PATH = os.path.join(HERE, "..", "config.json")
 DEFAULT_LEDGER = os.path.join(HERE, "..", "state", "ledger.json")
 DEFAULT_ARCHIVE_DIR = os.path.join(HERE, "..", "posted")
@@ -239,6 +240,24 @@ def http_error_detail(exc):
     return (detail + " " + text)[:500] if text else detail
 
 
+def trailing_bot_posts(token, channel_id, bot_id, limit=5):
+    """最新メッセージ列の末尾連続bot投稿数（投稿直前再判定用）。"""
+    url = f"{API_BASE}/channels/{channel_id}/messages?limit={limit}"
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bot {token}",
+        "User-Agent": "VRC-Responder/0.1 (GitHub Actions)"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        messages = json.loads(resp.read().decode("utf-8"))
+    trailing = 0
+    for msg in messages:  # newest first
+        author = str((msg.get("author") or {}).get("id") or "")
+        if bot_id and author == str(bot_id):
+            trailing += 1
+        else:
+            break
+    return trailing
+
+
 def item_kind(item):
     kind = item.get("kind")
     return kind if kind in ("reply", "transfer", "reaction") \
@@ -307,15 +326,10 @@ def main():
 
     config = load_json(CONFIG_PATH, {})
     limits_cfg = config.get("limits", {})
-    # Longterm intentionally has no component-specific cap; it is
-    # bounded only by combined_cap below.
-    component_caps = {
-        "recent": limits_cfg.get("recent_max_posts_per_hour", 30),
-        "periodic": limits_cfg.get("periodic_max_posts_per_hour", 20),
-    }
-    combined_cap = limits_cfg.get("combined_max_posts_per_hour", 15)
+    # 上限式の正本は cap_accounting.cap_status_b2（B2式）。
     cooldown_minutes = config.get("limits", {}).get(
         "cooldown_minutes", 0)
+    interval_seconds = limits_cfg.get("interval_seconds", 0)
     failsafe = config.get("failsafe", {})
     max_pending_hours = failsafe.get("max_pending_hours", 24)
     max_attempts = failsafe.get("max_attempts", 48)
@@ -519,7 +533,8 @@ def main():
         if not target or not channel_id or not content:
             print(f"WARNING: incomplete outbox file {path}; skipped")
             continue
-        if kind == "reply" and target in replied:
+        if kind == "reply" and target in replied and not \
+                third_structure.re_replyable(ledger, target):
             print(f"skip {path}: target {target} already replied")
             drop_attempt(attempt_key)
             continue
@@ -573,16 +588,19 @@ def main():
         # earlier run, or was explicitly re-queued) and mention
         # replies are exempt from the hourly cap and the cooldown,
         # and consume nothing from either (spec 2026-12-06 03:00).
+        # 再送免除は送信試行失敗・requeue のみ。上限/cooldown
+        # 待ちで記録された attempt は免除対象にしない（上限迂回防止）。
+        _att = attempts.get(attempt_key) or {}
         is_resend = (
-            int((attempts.get(attempt_key) or {})
-                .get("attempts", 0)) >= 1
+            str(_att.get("last_reason", "")).startswith("send_error")
             or "requeued_at" in item
         )
         component = None
         if kind == "reply":
             if item.get("reason") == "mention":
                 component = "response"
-            elif item.get("component") in ("recent", "longterm"):
+            elif item.get("component") in ("recent", "longterm",
+                                           "post"):
                 component = item["component"]
             else:
                 component = "periodic"
@@ -590,15 +608,11 @@ def main():
                 and not is_resend):
             cap_counts = cap_accounting \
                 .random_posts_last_hour_by_component(ledger, now)
-            component_cap = component_caps.get(component)
-            if ((component_cap is not None
-                    and cap_counts[component] >= component_cap)
-                    or cap_counts["total"] >= combined_cap):
-                cap_label = (component_cap if component_cap is not None
-                             else "unlimited")
-                print(f"skip {path}: hourly cap ({component} "
-                      f"{cap_counts[component]}/{cap_label}, combined "
-                      f"{cap_counts['total']}/{combined_cap}) reached; "
+            b2 = cap_accounting.cap_status_b2(
+                ledger, now, limits_cfg)
+            if b2.get(f"{component}_blocked"):
+                print(f"skip {path}: hourly cap B2 ({component}, "
+                      f"counts={cap_counts}) reached; "
                       f"will retry on a later sweep")
                 record_attempt(attempt_key, "hourly_cap")
                 continue
@@ -607,6 +621,10 @@ def main():
             # (spec change 2026-12-06 04:15 JST, あ〜る): skip the
             # check entirely so no interval can ever block.
             cooldown_blocked = (
+                interval_seconds > 0 and last_random is not None
+                and last_random >= now - timedelta(
+                    seconds=interval_seconds)
+            ) or (
                 cooldown_minutes > 0
                 and last_random is not None
                 and last_random >= now - timedelta(
@@ -639,6 +657,29 @@ def main():
                     if url not in content:
                         content = f"{content}\n分身の返信: {url}"
                     break
+        # 投稿直前の連続再判定（ランダム系のみ、応答/投稿/転送除外）。
+        if (kind == "reply" and item.get("reason") != "mention"
+                and component != "post" and not args.dry_run
+                and token and not item.get("forward_to_channel_id")):
+            try:
+                trailing = trailing_bot_posts(
+                    token, channel_id,
+                    str(config.get("bot_application_id") or ""))
+            except Exception as exc:  # noqa: BLE001
+                print(f"WARNING: consecutive recheck failed: {exc}",
+                      file=sys.stderr)
+                trailing = 0
+            limit = int(limits_cfg.get(
+                "max_consecutive_text_replies", 2) or 0)
+            chan_cfg = next((c for c in config.get("channels", [])
+                             if str(c.get("id")) == channel_id), {})
+            if (limit > 0 and trailing >= limit
+                    and chan_cfg.get("kind") != "voice"):
+                print(f"skip {path}: consecutive limit recheck "
+                      f"({trailing} trailing bot posts); "
+                      f"will retry on a later sweep")
+                record_attempt(attempt_key, "consecutive")
+                continue
         fallback = ""
         posted_channel = channel_id
         forward_to = str(item.get("forward_to_channel_id") or "")
@@ -666,7 +707,8 @@ def main():
                     token, forward_to, plain)
                 posted_channel = forward_to
                 fallback = "forwarded_reply"
-            elif kind == "transfer":
+            elif kind == "transfer" or component == "post":
+                # 投稿ラベルは自発発言（返信参照なし）。
                 bot_message_id = send_message(
                     token, channel_id, content)
             else:

@@ -22,8 +22,11 @@ Design rules for this layer:
   random gate/choice.
 """
 
+import os
 import random
+import sys
 from datetime import datetime, timedelta, timezone
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 API_VERSION = 1
@@ -113,13 +116,18 @@ def role_extract(messages, required_role_id, exempt_ids=None):
 
 
 def ledger_excluded_ids(ledger, excluded_ids=None):
-    """1.3 ledger reference: ids that must drop out of candidacy."""
-    ledger = ledger if isinstance(ledger, dict) else {}
-    return (
-        {str(x) for x in ledger.get("replied_message_ids", [])}
-        | {str(x) for x in ledger.get("failed_message_ids", [])}
-        | {str(x) for x in (excluded_ids or [])}
-    )
+    """B2 台帳照合: 却下/返信済/ノート済 with tag exceptions."""
+    try:
+        import third_structure
+    except ImportError:
+        ledger = ledger if isinstance(ledger, dict) else {}
+        return (
+            {str(x) for x in ledger.get("replied_message_ids", [])}
+            | {str(x) for x in ledger.get("failed_message_ids", [])}
+            | {str(x) for x in ledger.get("rejected_message_ids", [])}
+            | {str(x) for x in (excluded_ids or [])}
+        )
+    return third_structure.ledger_excluded_ids_b2(ledger, excluded_ids)
 
 
 def ledger_filter(messages, ledger, excluded_ids=None):
@@ -177,7 +185,8 @@ def periodic_band_pool(candidates, edges, now):
     for ts, msg in candidates or []:
         ts = parse_ts(ts)
         age_hours = (now - ts).total_seconds() / 3600.0
-        if age_hours < edges[0] or age_hours > edges[-1]:
+        # 最終辺（168h）ちょうどは長期側。定期は [edges[0], edges[-1])。
+        if age_hours < edges[0] or age_hours >= edges[-1]:
             continue
         band = len(edges) - 2
         for i in range(len(edges) - 1):

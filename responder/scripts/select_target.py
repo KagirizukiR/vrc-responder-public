@@ -311,6 +311,10 @@ def _load_components():
 
 
 components = _load_components()
+try:
+    import third_structure
+except ImportError:
+    third_structure = None
 
 DEFAULT_LIMITS = {
     # Fallbacks only; responder/config.json limits are the source
@@ -333,7 +337,10 @@ DEFAULT_LIMITS = {
     "periodic_max_posts_per_hour": 20,
     # Long-term component (2026-12-07 21:57 JST): stage start
     # ages 1週間/1カ月/3カ月/6カ月/1年, final stage open-ended.
-    "longterm_band_edges_hours": [168, 720, 2160, 4320, 8760],
+    "longterm_band_edges_hours": [168, 720, 2160, 4320, 8760, 26280, 43800, 87600],
+    "recent_post_max_per_hour": 30,
+    "periodic_recent_max_per_hour": 20,
+    "interval_seconds": 0,
     "combined_max_posts_per_hour": 40,
     "cooldown_minutes": 0,
     # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
@@ -804,7 +811,10 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             ts = parse_ts(msg["timestamp"])
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
-        if (max_start is not None and ts < max_start) or ts > now:
+        # 応答（メンション系）に年齢上限は無い。168h bound は
+        # ランダム候補のみ。
+        if ts > now or (kind is None and max_start is not None
+                        and ts < max_start):
             continue
         if not (msg.get("content") or "").strip():
             # Random candidates still need text -- with one
@@ -901,6 +911,15 @@ def periodic_band_edges(limits):
     return sorted(edges)
 
 
+def _text_before_vc(queue, config):
+    """連続フォールバック順序: 上限でないテキスト系 → vc系。"""
+    by_id = {str(c.get("id")): c
+             for c in (config or {}).get("channels", [])}
+    return sorted(queue, key=lambda pair: (
+        1 if components.channel_kind(pair[1], by_id) == "voice"
+        else 0,))
+
+
 def periodic_band_pool(candidates, edges, now):
     """Periodic age-band pool (components.periodic_band_pool)."""
     return components.periodic_band_pool(candidates, edges, now)
@@ -977,9 +996,14 @@ def decide(snapshot, ledger, config, now, rng, probability,
         (ts, msg) for ts, msg in candidates
         if str(msg.get("id")) not in kinds
     ]
-    pool = ([] if selection_mode in ("periodic", "longterm") else
-            components.recent_pool(
-                random_candidates, recent_window, now))
+    if selection_mode in ("periodic", "longterm"):
+        pool = []
+    elif third_structure:
+        pool, _stage = third_structure.time_pool(
+            random_candidates, "直近", now)
+    else:
+        pool = components.recent_pool(
+            random_candidates, recent_window, now)
     recent_stats = {
         "pool": len(pool),
         "window_hours": recent_window,
@@ -1009,6 +1033,22 @@ def decide(snapshot, ledger, config, now, rng, probability,
             "suppress_forward_fallback": suppress_forward_fallback,
             "cap_counts": cap_counts,
             "recent": recent_stats,
+            "api_label": (
+                "投稿" if (decision == "none" and reason in (
+                    "no_candidates", "no_recent_candidates",
+                    "no_periodic_candidates",
+                    "no_longterm_candidates"))
+                else third_structure.LABEL_BY_COMPONENT.get(component)
+                if third_structure and component else None),
+            "digest": (third_structure.build_digest(
+                snapshot_by_id, targets[0])
+                if third_structure and targets else None),
+            "remaining_digests": bool(
+                len(random_candidates) > len(targets)),
+            "fallback_post": decision == "none" and reason in (
+                "no_candidates", "no_recent_candidates",
+                "no_periodic_candidates",
+                "no_longterm_candidates"),
         }
 
     if not candidates:
@@ -1048,18 +1088,21 @@ def decide(snapshot, ledger, config, now, rng, probability,
         return result("none", "no_candidates")
     if cooldown_active:
         return result("none", "cooldown")
+    b2caps = cap_accounting.cap_status_b2(ledger, now, limits)
+    if b2caps["longterm_blocked"] and selection_mode == "longterm":
+        return result("none", "hourly_cap", component="longterm")
     if cap_counts["total"] >= limits["combined_max_posts_per_hour"]:
         return result("none", "hourly_cap")
 
-    if pool and cap_counts["recent"] < limits[
-            "recent_max_posts_per_hour"]:
+    if pool and not b2caps["recent_blocked"]:
         # Simultaneous count is configurable (default 1) and is
         # also bounded by the remaining hourly caps.
         count = min(
             max_simultaneous,
-            limits["recent_max_posts_per_hour"] - cap_counts["recent"],
-            limits["combined_max_posts_per_hour"]
-            - cap_counts["total"])
+            b2caps["recent_post_cap"] - b2caps["recent_post"],
+            b2caps["periodic_recent_cap"]
+            - b2caps["periodic_recent"],
+            b2caps["combined_cap"] - b2caps["combined"])
         passed, chosen_list = components.random_gate_choices(
             rng, pool, limits["random_probability"], count)
         if not passed:
@@ -1092,6 +1135,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "no_longterm_candidates",
                           component="longterm")
         stage_start, queue = staged
+        queue = _text_before_vc(queue, config)
         # No longterm-specific hourly cap: the combined cap check
         # above is the only hourly limit for this component.
         if not components.random_gate(
@@ -1117,8 +1161,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
         random_candidates, periodic_band_edges(limits), now)
     if banded:
         band_ceiling, queue = banded
-        if cap_counts["periodic"] >= limits[
-                "periodic_max_posts_per_hour"]:
+        queue = _text_before_vc(queue, config)
+        if b2caps["periodic_blocked"]:
             return result("none", "hourly_cap",
                           component="periodic",
                           stage_hours=band_ceiling)
@@ -1137,6 +1181,21 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if pool:
         return result("none", "hourly_cap", component="recent",
                       stage_hours=recent_window)
+    if selection_mode == "periodic":
+        return result("none", "no_candidates")
+    # all モード: ちょうど168h以上は長期側で拾う（二重所属回避）。
+    staged = longterm_band_pool(
+        random_candidates, longterm_band_edges(limits), now)
+    if staged and not b2caps["longterm_blocked"]:
+        stage_start, queue = staged
+        queue = _text_before_vc(queue, config)
+        if components.random_gate(rng, limits["random_probability"]):
+            target, ctx = with_context(snapshot_by_id, queue[0][1])
+            annotate_forward_target(target, config)
+            target["component"] = "longterm"
+            return result(
+                "reply", "random", component="longterm",
+                stage_hours=stage_start, target=target, context=ctx)
     return result("none", "no_candidates")
 
 
@@ -1184,6 +1243,11 @@ def brief_result(result):
             "resolved": bool(ref),
         }
 
+    if out.get("digest"):
+        out["digest"] = {
+            "candidate_id": out["digest"].get("candidate_id"),
+            "message_ids": out["digest"].get("message_ids", []),
+        }
     out["target"] = brief_target(out.get("target"))
     out["targets"] = [brief_target(t)
                       for t in out.get("targets") or []]

@@ -18,9 +18,11 @@ Periodic selection moved onto this same base on 2026-12-07
 The old VM-side 10-minute mechanical selection is abolished.
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
+from datetime import datetime, timezone
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,11 +56,30 @@ def run_selection(snapshot, ledger, config, mode):
     return json.loads(proc.stdout)
 
 
-def decision_record(snapshot, result):
+GENERATOR_VERSION = "b2-2026-12-08"
+
+
+def _code_stamp():
+    """生成コードのバージョン印（public/privateドリフト機械検出）。"""
+    digest = hashlib.sha256()
+    for name in ("select_target.py", "third_structure.py",
+                 "cap_accounting.py", "components.py",
+                 "recent_decision.py"):
+        path = os.path.join(HERE, name)
+        if os.path.exists(path):
+            with open(path, "rb") as fh:
+                digest.update(fh.read())
+    return {"version": GENERATOR_VERSION,
+            "code_sha256": digest.hexdigest(),
+            "generated_at": datetime.now(timezone.utc).isoformat()}
+
+
+def decision_record(snapshot, result, fallback_allowed=True):
     targets = result.get("targets") or (
         [result["target"]] if result.get("target") else [])
     brief_targets = [
         {k: t.get(k) for k in TARGET_KEYS} for t in targets]
+    fallback = bool(result.get("fallback_post")) and fallback_allowed
     return {
         "version": 1,
         "snapshot": os.path.basename(snapshot),
@@ -68,15 +89,19 @@ def decision_record(snapshot, result):
         "mention_kind": result.get("mention_kind"),
         "stage_hours": result.get("stage_hours"),
         "target": brief_targets[0] if brief_targets else None,
-        # Simultaneous-reply expansion room: one entry per
-        # target (limits.recent_max_simultaneous_replies,
-        # default 1; periodic/response always single).
         "targets": brief_targets,
         "transfer_required": bool(result.get("transfer_required")),
         "suppress_forward_fallback": bool(
             result.get("suppress_forward_fallback")),
         "cap_counts": result.get("cap_counts"),
         "recent": result.get("recent"),
+        # B2: 候補なし→APIラベル「投稿」をDBSへ。調停により
+        # 全モード合算で候補ゼロのときだけ1回発火する。
+        "api_label": "投稿" if fallback else result.get("api_label"),
+        "digest": result.get("digest"),
+        "remaining_digests": bool(result.get("remaining_digests")),
+        "fallback_post": fallback,
+        "generator": _code_stamp(),
     }
 
 
@@ -116,13 +141,24 @@ def main():
         REPO, "responder", "longterm", "decision.json"))
     args = parser.parse_args()
 
+    results = {}
+    for mode in ("recent", "periodic", "longterm"):
+        results[mode] = run_selection(
+            args.snapshot, args.ledger, args.config, mode)
+    # 調停: 投稿フォールバックは全モード合算で候補ゼロのとき
+    # だけ、recent decision に1回だけ付ける。
+    any_candidate = any(
+        r.get("decision") == "reply" or r.get("targets")
+        or r.get("target") for r in results.values())
+    all_fallback = all(r.get("fallback_post")
+                       for r in results.values())
     for mode, output in (("recent", args.output),
                          ("periodic", args.periodic_output),
                          ("longterm", args.longterm_output)):
-        result = run_selection(
-            args.snapshot, args.ledger, args.config, mode)
-        write_decision(
-            output, decision_record(args.snapshot, result))
+        write_decision(output, decision_record(
+            args.snapshot, results[mode],
+            fallback_allowed=(mode == "recent" and all_fallback
+                              and not any_candidate)))
     return 0
 
 
