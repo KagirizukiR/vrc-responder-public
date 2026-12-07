@@ -394,7 +394,7 @@
             "name": "PLANET group feed",
             "priority": 18,
             "type": "html_links",
-            "url": "https://planetvrchat.net/event/",
+            "url": "https://planetvrchat.net/group/",
             "link_regex": "planetvrchat\\.net/(?:event|group)/archives/\\d+",
             "allow_undated": true
         },
