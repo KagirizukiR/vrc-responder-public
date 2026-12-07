@@ -10,7 +10,10 @@ responder/periodic/decision.json and (長期コンポーネント,
 responder/longterm/decision.json. Pure set operations on the
 snapshot and the ledger -- no LLM, no reply text is created
 here. The VM hooks only watch the decision files and wake an
-LLM when one carries an un-woken decision=reply.
+LLM when one carries an un-woken decision=reply. The recent
+decision also carries dengon_broadcast_due (みんな宛て伝言の
+初回／リマインド期限、2026-12-08) so the hook wakes a worker
+on the deadline alone, even with no reply candidate.
 
 Periodic selection moved onto this same base on 2026-12-07
 21:54 JST (あ〜る): VM hook poll 3min -> public workflow fetch
@@ -28,6 +31,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cap_accounting  # noqa: E402
 import components  # noqa: E402
+import dengon  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -68,7 +72,7 @@ def _code_stamp():
     digest = hashlib.sha256()
     for name in ("select_target.py", "third_structure.py",
                  "cap_accounting.py", "components.py",
-                 "recent_decision.py"):
+                 "dengon.py", "recent_decision.py"):
         path = os.path.join(HERE, name)
         if os.path.exists(path):
             with open(path, "rb") as fh:
@@ -78,7 +82,27 @@ def _code_stamp():
             "generated_at": datetime.now(timezone.utc).isoformat()}
 
 
-def decision_record(snapshot, result, fallback_allowed=True):
+def dengon_broadcast_due(snapshot, repo=REPO, now=None):
+    """みんな宛て伝言の期限を decision 生成時点で機械判定する。
+
+    返信候補の有無とは独立に recent decision へ載せ、VM hook
+    が期限到来だけで worker を起こせるようにする。対象は
+    snapshot の audience（VC参加者／その日直近のtext参加者）
+    で判定するため、VC参加だけの時も初回が期限になる。
+    判定失敗で decision 生成全体を落とさない。
+    """
+    try:
+        result = dengon.broadcast_due(
+            repo, snapshot=snapshot, now=now)
+    except Exception as exc:  # noqa: BLE001
+        print(f"dengon broadcast due check failed: {exc!r}",
+              file=sys.stderr)
+        return []
+    return result.get("due") or []
+
+
+def decision_record(snapshot, result, fallback_allowed=True,
+                    dengon_due=None):
     targets = result.get("targets") or (
         [result["target"]] if result.get("target") else [])
     brief_targets = [
@@ -105,6 +129,10 @@ def decision_record(snapshot, result, fallback_allowed=True):
         "digest": result.get("digest"),
         "remaining_digests": bool(result.get("remaining_digests")),
         "fallback_post": fallback,
+        # 伝言ブロードキャスト期限（recent decision のみ）。
+        # hook はこの有無を wake 条件に含めるため、返信候補
+        # ゼロ・VC参加だけの時でも初回／リマインドが届く。
+        "dengon_broadcast_due": dengon_due or [],
         "generator": _code_stamp(),
     }
 
@@ -266,13 +294,16 @@ def main():
         or r.get("target") for r in results.values())
     all_fallback = all(r.get("fallback_post")
                        for r in results.values())
+    broadcast_due = dengon_broadcast_due(args.snapshot)
     for mode, output in (("recent", args.output),
                          ("periodic", args.periodic_output),
                          ("longterm", args.longterm_output)):
         write_decision(output, decision_record(
             args.snapshot, results[mode],
             fallback_allowed=(mode == "recent" and all_fallback
-                              and not any_candidate)))
+                              and not any_candidate),
+            dengon_due=(broadcast_due if mode == "recent"
+                        else None)))
     return 0
 
 
