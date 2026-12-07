@@ -385,18 +385,24 @@ def parse_docs_llms(
         published = None
         date_match = re.search(
             r"\b(January|February|March|April|May|June|July|August|"
-            r"September|October|November|December)\s+(\d{1,2})\b",
+            r"September|October|November|December)\s+(\d{1,2})"
+            r"(?:,?\s+(20\d{2}))?\b",
             description,
             re.I,
         )
         if date_match:
             month = MONTHS[date_match.group(1).lower()]
             day = int(date_match.group(2))
+            year = int(date_match.group(3)) if date_match.group(3) else now.year
             try:
-                candidate_date = dt.datetime(now.year, month, day, tzinfo=UTC)
+                candidate_date = dt.datetime(year, month, day, tzinfo=UTC)
             except ValueError:
                 candidate_date = None
-            if candidate_date and candidate_date > now + dt.timedelta(days=31):
+            if (
+                candidate_date
+                and not date_match.group(3)
+                and candidate_date > now + dt.timedelta(days=31)
+            ):
                 candidate_date = candidate_date.replace(year=now.year - 1)
             published = candidate_date
         items.append({
@@ -433,7 +439,17 @@ def parse_html_links(body: bytes, source: dict) -> list[dict]:
         alt = ""
         if alt_match:
             alt = alt_match.group(1) or alt_match.group(2) or ""
-        title = clean_text(inner) or clean_text(alt)
+        alt = clean_text(alt)
+        inner_text = clean_text(inner)
+        title = inner_text
+        # Sale cards often put only the price in anchor text and the
+        # product name in the image alt. Prefer a descriptive alt then.
+        if alt and (
+            not inner_text
+            or re.fullmatch(r"[¥￥]?[\d,]+(?:円)?", inner_text)
+            or len(alt) > len(inner_text) * 2
+        ):
+            title = alt
         url = canonical_url(href, source.get("url"))
         if not url or url in seen_urls:
             continue
@@ -441,9 +457,15 @@ def parse_html_links(body: bytes, source: dict) -> list[dict]:
             continue
         if len(title) < 4 or title.lower() in NAV_TITLES:
             continue
-        context = clean_text(
-            text[max(0, match.start() - 500): match.end() + 900]
+        raw_context = text[max(0, match.start() - 500): match.end() + 900]
+        raw_context = re.sub(
+            r"<(script|style|svg)\b.*?</\1>", " ", raw_context,
+            flags=re.I | re.S,
         )
+        # The slice can begin inside a tag; drop that leading fragment.
+        if "<" not in raw_context.split(">", 1)[0] and "=" in raw_context.split(">", 1)[0]:
+            raw_context = raw_context.split(">", 1)[1] if ">" in raw_context else ""
+        context = clean_text(raw_context)
         published = parse_datetime(context)
         price_match = re.search(
             r"(?:¥|￥)\s?[\d,]+"
@@ -453,6 +475,9 @@ def parse_html_links(body: bytes, source: dict) -> list[dict]:
             context,
             re.I,
         )
+        price_text = price_match.group(0) if price_match else None
+        if not price_text and re.fullmatch(r"[¥￥]?[\d,]+(?:円)?", inner_text):
+            price_text = inner_text
         summary = context
         if title in summary:
             summary = summary.replace(title, "", 1).strip(" -|｜")
@@ -464,7 +489,7 @@ def parse_html_links(body: bytes, source: dict) -> list[dict]:
             "author": "",
             "tags": [],
             "metadata": {
-                "price_text": price_match.group(0) if price_match else None,
+                "price_text": price_text,
             },
         })
         seen_urls.add(url)
@@ -729,30 +754,29 @@ def render_markdown(snapshot: dict) -> str:
     lines.extend(["", "## 候補", ""])
     if not snapshot["candidates"]:
         lines.append("候補はありません。")
-    categories: dict[str, list[dict]] = {}
+    # One row per candidate even when it belongs to several categories;
+    # repeating rows by category would inflate the worker's reading cost.
     for candidate in snapshot["candidates"]:
-        for category in candidate.get("categories") or ["unknown"]:
-            categories.setdefault(category, []).append(candidate)
-    for category in sorted(categories):
-        lines.extend([f"### {category}", ""])
-        for candidate in categories[category]:
-            date = (
-                candidate.get("updated_at")
-                or candidate.get("published_at")
-                or "date unknown"
-            )
-            labels = ", ".join(candidate.get("source_labels") or [])
-            summary = markdown_escape(candidate.get("summary"))
-            price = (candidate.get("metadata") or {}).get("price_text")
-            extra = f" / {price}" if price else ""
-            lines.append(
-                f"- [{markdown_escape(candidate['title'])}]"
-                f"({candidate['url']}) | {labels} | {date} | "
-                f"relevance={candidate.get('relevance', 0)}{extra}"
-            )
-            if summary:
-                lines.append(f"  {summary}")
-        lines.append("")
+        date = (
+            candidate.get("updated_at")
+            or candidate.get("published_at")
+            or "date unknown"
+        )
+        labels = ", ".join(candidate.get("source_labels") or [])
+        categories = ",".join(candidate.get("categories") or ["unknown"])
+        summary = markdown_escape(
+            clean_text(candidate.get("summary"), 140)
+        )
+        price = (candidate.get("metadata") or {}).get("price_text")
+        extra = f" / {price}" if price else ""
+        lines.append(
+            f"- [{markdown_escape(candidate['title'])}]"
+            f"({candidate['url']}) | {categories} | {labels} | {date} | "
+            f"relevance={candidate.get('relevance', 0)}{extra}"
+        )
+        if summary:
+            lines.append(f"  {summary}")
+    lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 

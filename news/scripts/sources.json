@@ -311,7 +311,7 @@
             "name": "Metacul Frontier feed",
             "priority": 16,
             "type": "feed",
-            "url": "https://metacul-frontier.com/feed/"
+            "url": "https://metacul-frontier.com/?feed=rss2"
         },
         {
             "categories": [
@@ -345,7 +345,10 @@
             "name": "Denfaminico Gamer VRChat tag feed",
             "priority": 16,
             "type": "feed",
-            "url": "https://news.denfaminicogamer.jp/tag/vrchat/feed/"
+            "url": "https://news.denfaminicogamer.jp/tag/vrchat/feed/",
+            "include_any": [
+                "vrchat"
+            ]
         },
         {
             "categories": [
@@ -374,8 +377,10 @@
             "max_items": 25,
             "name": "PLANET avatar feed",
             "priority": 18,
-            "type": "feed",
-            "url": "https://planetvrchat.net/avatar/feed/"
+            "type": "html_links",
+            "url": "https://planetvrchat.net/avatar/",
+            "link_regex": "planetvrchat\\.net/archives/\\d+",
+            "allow_undated": true
         },
         {
             "categories": [
@@ -388,8 +393,10 @@
             "max_items": 25,
             "name": "PLANET group feed",
             "priority": 18,
-            "type": "feed",
-            "url": "https://planetvrchat.net/group/feed/"
+            "type": "html_links",
+            "url": "https://planetvrchat.net/group/",
+            "link_regex": "planetvrchat\\.net/archives/\\d+",
+            "allow_undated": true
         },
         {
             "categories": [
@@ -416,8 +423,10 @@
             "max_items": 25,
             "name": "livestreamers VRChat feed",
             "priority": 18,
-            "type": "feed",
-            "url": "https://livestreamers.co.jp/vrchat/feed/"
+            "type": "html_links",
+            "url": "https://livestreamers.co.jp/vrchat/news",
+            "link_regex": "livestreamers\\.co\\.jp/vrchat/news/[^/]+$",
+            "allow_undated": true
         },
         {
             "allow_undated": true,
@@ -444,7 +453,7 @@
             ],
             "id": "vrc_sale_yesterday",
             "label": "vrc-sale",
-            "link_regex": "(booth\\.pm/items/|vrc-sale\\.com/ja/sales/)",
+            "link_regex": "\\.booth\\.pm/items/\\d+",
             "max_age_days": 7,
             "max_items": 40,
             "name": "VRC Sale yesterday",
