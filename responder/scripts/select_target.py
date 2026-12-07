@@ -104,15 +104,18 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     first within it. Judgment is stricter than the usual 6
     rejection types: reply only when interesting and especially
     reference-worthy, with wording that shows deliberate reaction
-    to something old (worker instruction). Same 3-min base, but
-    the hook wakes it at most once per
-    limits.longterm_min_wake_interval_hours (6h). Fetch remains
+    to something old (worker instruction). Same 3-min base as
+    recent/periodic, with no longterm-specific wake interval
+    (frequency suppression abolished 2026-12-08 06:08 JST,
+    あ〜る). Fetch remains
     latest 100/channel, so old candidates exist only where the
     snapshot retains them (quiet channels/threads).
   * hourly caps (recent/periodic split 2026-12-06 09:13 JST;
     raised 2026-12-07 02:12 JST, あ〜る):
     recent 30/hour, periodic 20/hour (raised 2026-12-07 21:57
-    JST), long-term 1/hour, combined 40/hour (unchanged). Caps apply
+    JST), combined 40/hour (unchanged). Long-term has no
+    component-specific hourly cap (abolished 2026-12-08 06:08
+    JST, あ〜る) and is bounded only by the combined cap. Caps apply
     ONLY to automatic (random) replies, both counting and
     blocking. A mention/response trigger is answered even when
     every random cap is full. What counts is defined by the
@@ -314,7 +317,8 @@ DEFAULT_LIMITS = {
     # of truth and override these (recent/periodic split
     # 2026-12-06 09:13 JST; caps raised 2026-12-07 02:12 JST,
     # あ〜る: recent 30/hour, periodic 20/hour (2026-12-07 21:57
-    # JST), long-term 1/hour, combined 40/hour (unchanged);
+    # JST), combined 40/hour (unchanged; no longterm-specific
+    # cap since 2026-12-08 06:08 JST);
     # cooldown remains abolished).
     # Recent window (redesign 2026-12-07 21:54 JST, あ〜る): the
     # 1h-vs-3h diff is abolished; unreplied (ledger-checked)
@@ -330,8 +334,6 @@ DEFAULT_LIMITS = {
     # Long-term component (2026-12-07 21:57 JST): stage start
     # ages 1週間/1カ月/3カ月/6カ月/1年, final stage open-ended.
     "longterm_band_edges_hours": [168, 720, 2160, 4320, 8760],
-    "longterm_max_posts_per_hour": 1,
-    "longterm_min_wake_interval_hours": 6,
     "combined_max_posts_per_hour": 40,
     "cooldown_minutes": 0,
     # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
@@ -1090,11 +1092,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "no_longterm_candidates",
                           component="longterm")
         stage_start, queue = staged
-        if cap_counts.get("longterm", 0) >= limits[
-                "longterm_max_posts_per_hour"]:
-            return result("none", "hourly_cap",
-                          component="longterm",
-                          stage_hours=stage_start)
+        # No longterm-specific hourly cap: the combined cap check
+        # above is the only hourly limit for this component.
         if not components.random_gate(
                 rng, limits["random_probability"]):
             return result("none", "random_gate",

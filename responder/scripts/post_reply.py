@@ -53,8 +53,9 @@ over-limit post):
   * hourly caps and cooldown (recent/periodic split 2026-12-06
     09:13 JST, accounting shared with select_target.py via
     cap_accounting.py): recent 30/hour, periodic 20/hour,
-    long-term 1/hour, combined
-    40/hour (raised 2026-12-07 02:12 JST, あ〜る), applying ONLY
+    combined 40/hour (raised 2026-12-07 02:12 JST, あ〜る;
+    long-term has no component-specific cap since 2026-12-08
+    06:08 JST and is bounded only by the combined cap), applying ONLY
     to random replies -- counting and
     blocking alike. Attribution is the outbox/ledger "component"
     field; legacy random items without it are periodic-side. What
@@ -306,10 +307,11 @@ def main():
 
     config = load_json(CONFIG_PATH, {})
     limits_cfg = config.get("limits", {})
+    # Longterm intentionally has no component-specific cap; it is
+    # bounded only by combined_cap below.
     component_caps = {
         "recent": limits_cfg.get("recent_max_posts_per_hour", 30),
         "periodic": limits_cfg.get("periodic_max_posts_per_hour", 20),
-        "longterm": limits_cfg.get("longterm_max_posts_per_hour", 1),
     }
     combined_cap = limits_cfg.get("combined_max_posts_per_hour", 15)
     cooldown_minutes = config.get("limits", {}).get(
@@ -588,11 +590,14 @@ def main():
                 and not is_resend):
             cap_counts = cap_accounting \
                 .random_posts_last_hour_by_component(ledger, now)
-            if (cap_counts[component] >= component_caps[component]
+            component_cap = component_caps.get(component)
+            if ((component_cap is not None
+                    and cap_counts[component] >= component_cap)
                     or cap_counts["total"] >= combined_cap):
+                cap_label = (component_cap if component_cap is not None
+                             else "unlimited")
                 print(f"skip {path}: hourly cap ({component} "
-                      f"{cap_counts[component]}/"
-                      f"{component_caps[component]}, combined "
+                      f"{cap_counts[component]}/{cap_label}, combined "
                       f"{cap_counts['total']}/{combined_cap}) reached; "
                       f"will retry on a later sweep")
                 record_attempt(attempt_key, "hourly_cap")
