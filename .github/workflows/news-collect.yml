@@ -1,0 +1,88 @@
+name: VRChat news collector (public shell)
+
+# Mechanical pre-collection for the VRChat news worker. This PUBLIC repo
+# holds code only; candidate snapshots and the ledger are committed to the
+# PRIVATE data repo. The collector uses public APIs/RSS feeds and a small
+# number of public listing pages, filters old/irrelevant metadata, and does
+# no editorial judgment.
+#
+# Primary trigger: the VM hook pushes a rotating request file under
+# news-collect-requests/ about 90 minutes before each 3-hourly news slot.
+# The schedule below is insurance for VM/hook downtime and is set to the
+# same nominal times (01:45/04:45/.../22:45 JST = 16:45/19:45/.../13:45 UTC).
+# GitHub schedule delay is acceptable because the news worker also has a
+# direct-browsing fallback when the snapshot is stale or incomplete.
+#
+# Required secret in THIS repo:
+#   PRIVATE_REPO_TOKEN - fine-grained PAT, contents:write on
+#                        KagirizukiR/vrc-news-discord ONLY
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "news-collect-requests/**"
+  schedule:
+    - cron: "45 1,4,7,10,13,16,19,22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: news-collector
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code (this public repo)
+        uses: actions/checkout@v4
+        with:
+          path: code
+
+      - name: Checkout private data repo
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+
+      - name: Test collector parsers and filters
+        working-directory: code/news/scripts
+        run: python3 -m unittest -v test_collect_news.py
+
+      - name: Collect and mechanically filter candidates
+        run: |
+          python3 code/news/scripts/collect_news.py \
+            --config code/news/scripts/sources.json \
+            --data-dir data/news-collector \
+            --trigger "${{ github.event_name }}"
+
+      - name: Commit snapshot to the private repo
+        working-directory: data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          mkdir -p news-collector
+          git add news-collector/latest.json news-collector/latest.md news-collector/state.json
+          if git diff --cached --quiet; then
+            echo "collector snapshot unchanged"
+          else
+            git commit -m "Update VRChat news collector snapshot [skip ci]"
+            for attempt in 1 2 3 4 5; do
+              if git push origin HEAD:main; then break; fi
+              if [ "$attempt" = 5 ]; then
+                echo "collector commit-back push failed after 5 attempts" >&2
+                exit 1
+              fi
+              git fetch origin main
+              git rebase origin/main
+              sleep $((attempt * 2))
+            done
+          fi

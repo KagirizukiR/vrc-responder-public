@@ -88,3 +88,17 @@ not be run in parallel with this workflow.
   revoke and re-issue.
 - Never commit `responder/config.json`, snapshots, or any data file
   here. Config (channel IDs etc.) stays in the private repo.
+
+### VRChat news collector
+
+The news collector also runs here (2026-12-07) as a mechanical
+pre-collection component. A VM hook pushes a request under
+`news-collect-requests/` about 90 minutes before each 3-hourly news
+slot; the workflow schedule at the same nominal times is insurance.
+Each run fetches public APIs/RSS feeds and a small number of public
+listing pages listed in `news/scripts/sources.json`, drops old or
+obviously irrelevant metadata, deduplicates candidates, records
+source health, and commits `news-collector/latest.json`,
+`latest.md`, and `state.json` to the private repo. No candidate data
+is committed to this public repo, and no editorial judgment or article
+body storage happens in the collector.
