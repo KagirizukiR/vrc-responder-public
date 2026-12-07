@@ -814,6 +814,10 @@ def main():
             "resend": bool(is_resend),
             "dry_run": bool(args.dry_run),
             **({"fallback": fallback} if fallback else {}),
+            **({k: item[k] for k in (
+                "vc_participant_id", "vc_participant_name",
+                "vc_event_message_id", "vc_event_at")
+               if item.get(k)}),
             **({"forward_to_channel_id": forward_to,
                 "target_channel_id": channel_id}
                if forward_to else {}),

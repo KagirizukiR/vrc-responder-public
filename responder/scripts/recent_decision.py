@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cap_accounting  # noqa: E402
 import components  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -164,6 +165,78 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
     return len(added)
 
 
+
+def queue_voice_greetings(snapshot_path, ledger_path, config_path,
+                          repo=REPO, now=None):
+    """voice-log参加イベントを既存outboxへ挨拶として積む。
+
+    投稿自体は通常の responder-post が行う。ここでは上限
+    （component=post: 直近+投稿30/h・合算40/h）を先に確認し、
+    上限中は古い挨拶を滞留させず積まない。VCは連続制限なし。
+    """
+    try:
+        with open(snapshot_path, encoding="utf-8") as fh:
+            snapshot = json.load(fh)
+        with open(config_path, encoding="utf-8") as fh:
+            config = json.load(fh)
+        with open(ledger_path, encoding="utf-8") as fh:
+            ledger = json.load(fh)
+    except (OSError, ValueError):
+        return 0
+    now = now or datetime.now(timezone.utc)
+    if cap_accounting.cap_status_b2(
+            ledger, now, config.get("limits") or {}).get(
+                "post_blocked"):
+        return 0
+    out_dir = os.path.join(repo, "responder", "outbox")
+    queued_participants = set()
+    if os.path.isdir(out_dir):
+        for name in os.listdir(out_dir):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(out_dir, name),
+                          encoding="utf-8") as fh:
+                    item = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if item.get("vc_participant_id"):
+                queued_participants.add(
+                    str(item["vc_participant_id"]))
+    events = components.voice_join_events(
+        snapshot, config, ledger, now,
+        queued_participant_ids=queued_participants)
+    queued = 0
+    os.makedirs(out_dir, exist_ok=True)
+    for event in events:
+        item = {
+            "kind": "reply",
+            "dedupe_key": f"reply:{event['event_id']}",
+            "target_message_id": event["event_id"],
+            "channel_id": event["channel_id"],
+            "content": components.voice_greeting_text(event),
+            "reason": "random",
+            "component": "post",
+            "created_at": now.isoformat(),
+            "vc_participant_id": event["participant_id"],
+            "vc_participant_name": event["participant_name"],
+            "vc_event_message_id": event["message_id"],
+            "vc_event_at": event["event_at"],
+        }
+        path = os.path.join(
+            out_dir, f"reply-{event['event_id']}.json")
+        try:
+            with open(path, "x", encoding="utf-8") as fh:
+                json.dump(item, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+        except FileExistsError:
+            continue
+        queued += 1
+        print(f"voice greeting queued: {event['participant_name']} "
+              f"({event['event_id']})")
+    return queued
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--snapshot", required=True)
@@ -181,6 +254,7 @@ def main():
 
     record_nonhuman_rejections(args.snapshot, args.ledger,
                                args.config)
+    queue_voice_greetings(args.snapshot, args.ledger, args.config)
     results = {}
     for mode in ("recent", "periodic", "longterm"):
         results[mode] = run_selection(

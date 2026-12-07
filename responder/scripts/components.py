@@ -24,6 +24,7 @@ Design rules for this layer:
 
 import os
 import random
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -407,3 +408,141 @@ def random_gate_choices(rng, pool, probability, count=1):
     if count == 1:
         return True, [rng.choice(pool)]
     return True, rng.sample(pool, count)
+
+
+_VOICE_ID_RE = re.compile(r"(\d{5,})")
+
+
+def _voice_event_time(embed, message):
+    stamp = (embed or {}).get("timestamp") or \
+        (message or {}).get("timestamp")
+    try:
+        return parse_ts(stamp)
+    except (TypeError, ValueError):
+        return None
+
+
+def voice_join_events(snapshot, config, ledger, now,
+                      queued_participant_ids=None):
+    """VC参加挨拶の対象イベントを機械判定する。
+
+    Carl-bot voice-log の実形式（2026-12-08確認）:
+    joined は description ``**name** joined #channel``、changed は
+    ``**Before:** ... / **+After:** #channel``、参加者IDは footer
+    ``ID: ...``、名前は embed author。対象VCへの参加・移動だけを
+    返し、退出・他VC・bot・古いイベント・台帳済み・クールダウン中
+    は返さない。参加者のbot判定がsnapshotで解決できない場合は
+    botへ挨拶しないため fail-closed。
+    """
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    config = config if isinstance(config, dict) else {}
+    cfg = config.get("voice_greeting") or {}
+    if not cfg.get("enabled", True):
+        return []
+    source_id = str(cfg.get("source_channel_id") or "")
+    source_name = str(cfg.get("source_channel_name") or "voice-log")
+    target_name = str(cfg.get("target_voice_channel_name") or "")
+    max_age = float(cfg.get("max_event_age_minutes", 15)) * 60
+    cooldown = float(cfg.get("cooldown_minutes", 120)) * 60
+    bot_id = str(config.get("bot_application_id") or "")
+    participants = snapshot.get("voice_participants") or {}
+    authors = {}
+    for msg in snapshot.get("messages") or []:
+        if isinstance(msg, dict) and msg.get("author_id"):
+            authors[str(msg["author_id"])] = msg
+    ledger = ledger if isinstance(ledger, dict) else {}
+    done = {str(x) for x in ledger.get("replied_message_ids", [])}
+    done |= {str(x) for x in ledger.get("failed_message_ids", [])}
+    queued = {str(x) for x in (queued_participant_ids or [])}
+    last_greeted = {}
+    for post in ledger.get("posts", []):
+        pid = str(post.get("vc_participant_id") or "")
+        if not pid:
+            continue
+        try:
+            posted = parse_ts(post.get("posted_at"))
+        except (TypeError, ValueError):
+            continue
+        if pid not in last_greeted or posted > last_greeted[pid]:
+            last_greeted[pid] = posted
+    events = []
+    seen_participants = set()
+    for msg in snapshot.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        if source_id:
+            if str(msg.get("channel_id") or "") != source_id:
+                continue
+        elif msg.get("channel_name") != source_name:
+            continue
+        for embed in msg.get("embeds") or []:
+            if not isinstance(embed, dict):
+                continue
+            title = str(embed.get("title") or "").lower()
+            description = str(embed.get("description") or "")
+            if "joined voice" in title:
+                destination = description
+            elif "changed voice" in title:
+                after = [line for line in description.splitlines()
+                         if "after" in line.lower()]
+                destination = after[0] if after else ""
+            else:
+                continue
+            if target_name and target_name not in destination:
+                continue
+            footer = str((embed.get("footer") or {}).get("text")
+                         or "")
+            match = _VOICE_ID_RE.search(footer)
+            if not match:
+                continue
+            participant_id = match.group(1)
+            if participant_id == bot_id or \
+                    participant_id in seen_participants or \
+                    participant_id in queued:
+                continue
+            info = participants.get(participant_id)
+            if info is None and participant_id in authors:
+                author = authors[participant_id]
+                info = {"name": author.get("author_name", ""),
+                        "bot": bool(author.get("author_bot"))}
+            if not isinstance(info, dict) or info.get("bot"):
+                continue
+            event_at = _voice_event_time(embed, msg)
+            if event_at is None:
+                continue
+            age = (now - event_at).total_seconds()
+            if age < -60 or age > max_age:
+                continue
+            event_id = f"{msg.get('id')}-{participant_id}"
+            if event_id in done:
+                continue
+            greeted = last_greeted.get(participant_id)
+            if greeted is not None and \
+                    (now - greeted).total_seconds() < cooldown:
+                continue
+            name = str((embed.get("author") or {}).get("name")
+                       or info.get("name") or "みんな")
+            name = re.sub(r"#\d{4}$", "", name).strip() or "みんな"
+            seen_participants.add(participant_id)
+            events.append({
+                "event_id": event_id,
+                "message_id": str(msg.get("id") or ""),
+                "participant_id": participant_id,
+                "participant_name": name,
+                "event_at": event_at.isoformat(),
+                "channel_id": str(
+                    cfg.get("target_channel_id") or ""),
+            })
+    return events
+
+
+def voice_greeting_text(event):
+    """るる口調のVC参加挨拶（決定的に言い回しを変える）。"""
+    name = str((event or {}).get("participant_name") or "みんな")
+    variants = (
+        f"{name}、いらっしゃい！るるだよ、よろしくね",
+        f"やっほ、{name}！るるもいるよ、ゆっくりしてってね",
+        f"{name}、来てくれたんだね。るるだよ、よろしく！",
+    )
+    seed = sum(str((event or {}).get("event_id") or "").encode())
+    return variants[seed % len(variants)]

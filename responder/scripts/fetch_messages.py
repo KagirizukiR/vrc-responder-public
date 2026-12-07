@@ -246,6 +246,10 @@ def fetch_member_roles(token, guild_id, user_id):
     return [str(r) for r in (member.get("roles") or [])]
 
 
+def fetch_guild_member(token, guild_id, user_id):
+    return api_get(token, f"/guilds/{guild_id}/members/{user_id}")
+
+
 def fetch_single_message(token, channel_id, message_id):
     return api_get(
         token, f"/channels/{channel_id}/messages/{message_id}")
@@ -768,12 +772,66 @@ def main():
 
     messages.sort(key=lambda m: (m["timestamp"], m["id"]))
     now = datetime.now(timezone.utc)
+    # Voice-log participant identity (2026-12-08 JST): Carl-bot
+    # embeds carry a user id in the footer but not whether that
+    # user is a bot. Resolve only recent join/change participants
+    # (bounded) through the guild-member endpoint so downstream
+    # VC greetings can exclude bots reliably. Known message
+    # authors are reused without another request.
+    voice_participants = {}
+    known_authors = {
+        m["author_id"]: m for m in messages if m.get("author_id")}
+    voice_ids = []
+    for msg in reversed(messages):
+        if msg.get("channel_name") != "voice-log":
+            continue
+        for embed in msg.get("embeds") or []:
+            title = str(embed.get("title") or "").lower()
+            if "joined voice" not in title and \
+                    "changed voice" not in title:
+                continue
+            stamp = embed.get("timestamp") or msg.get("timestamp")
+            try:
+                event_at = datetime.fromisoformat(
+                    str(stamp).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if (now - event_at).total_seconds() > 1800:
+                continue
+            footer = str((embed.get("footer") or {}).get("text") or "")
+            participant_id = footer.removeprefix("ID:").strip()
+            if participant_id.isdigit() and \
+                    participant_id not in voice_ids:
+                voice_ids.append(participant_id)
+    for participant_id in voice_ids[:20]:
+        known = known_authors.get(participant_id)
+        if known is not None:
+            voice_participants[participant_id] = {
+                "name": known.get("author_name", ""),
+                "bot": bool(known.get("author_bot")),
+            }
+            continue
+        if not guild_id:
+            continue
+        try:
+            member = fetch_guild_member(
+                token, guild_id, participant_id)
+            user = member.get("user") or {}
+            voice_participants[participant_id] = {
+                "name": user.get("global_name")
+                        or user.get("username", ""),
+                "bot": bool(user.get("bot")),
+            }
+        except Exception as exc:  # noqa: BLE001
+            print(f"WARNING: voice participant fetch "
+                  f"{participant_id} failed: {exc}", file=sys.stderr)
     snapshot = {
         "fetched_at": now.isoformat(),
         "bot_application_id": bot_id,
         "guild_id": guild_id,
         "guild_roles": guild_roles,
         "guild_emojis": guild_emojis,
+        "voice_participants": voice_participants,
         "required_role": required_role,
         "mention_scan_channels": mention_scan_channels,
         "threads": threads_index,
