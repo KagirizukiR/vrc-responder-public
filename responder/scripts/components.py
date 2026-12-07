@@ -66,10 +66,17 @@ def is_human_message(message, bot_application_id=""):
 
     Bot posts, webhook posts, and the bunshin's own posts are never
     candidates.  A human reply *to* a webhook remains eligible and is
-    classified by the response component.
+    classified by the response component.  Discord system messages
+    (for example type 6, a pin notification authored by the human who
+    pinned a bot post) are not human speech and must not become
+    response triggers; only default (0) and reply (19) messages do.
+    Older snapshots without message_type remain eligible.
     """
     msg = message if isinstance(message, dict) else {}
     if msg.get("author_bot") or msg.get("webhook_id"):
+        return False
+    message_type = msg.get("message_type")
+    if message_type is not None and message_type not in (0, 19):
         return False
     return str(msg.get("author_id")) != str(bot_application_id or "")
 
