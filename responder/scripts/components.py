@@ -92,6 +92,44 @@ def human_extract(messages, bot_application_id=""):
     ]
 
 
+def nonhuman_rejection_ids(messages, bot_application_id="",
+                           target_channel_ids=None):
+    """Ids human extraction drops that go to the 却下台帳 (B2).
+
+    Scope decided 2026-12-08 06:57 JST (あ〜る delegated the range):
+    record other bots' ordinary posts (author_bot, no webhook_id,
+    type 0/19) in the configured target channels.  Excluded to keep
+    the ledger from bloating: the bunshin's own posts (already in
+    the replied ledger), webhook posts (news/note/fortune traffic,
+    high volume, never candidates by construction) and Discord
+    system messages (pin/join notifications; not speech).  What
+    remains is exactly the non-human speech that human extraction
+    judged and dropped, so the rejection ledger stays meaningful
+    and near-zero growth (0 such messages in the 2026-12-08
+    snapshot's target channels).
+    """
+    targets = ({str(c) for c in target_channel_ids}
+               if target_channel_ids is not None else None)
+    out = []
+    for msg in messages or []:
+        if not isinstance(msg, dict) or not msg.get("id"):
+            continue
+        if not msg.get("author_bot") or msg.get("webhook_id"):
+            continue
+        if str(msg.get("author_id")) == str(bot_application_id or ""):
+            continue
+        message_type = msg.get("message_type")
+        if message_type is not None and message_type not in (0, 19):
+            continue
+        if targets is not None:
+            home = str(msg.get("parent_id")
+                       or msg.get("channel_id") or "")
+            if home not in targets:
+                continue
+        out.append(str(msg["id"]))
+    return out
+
+
 def has_required_role(message, required_role_id):
     """1.22 role extraction for one random candidate.
 

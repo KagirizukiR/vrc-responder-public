@@ -25,6 +25,9 @@ import subprocess
 from datetime import datetime, timezone
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import components  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 SELECT = os.path.join(HERE, "select_target.py")
@@ -126,6 +129,41 @@ def write_decision(path, decision):
     print(json.dumps(decision, ensure_ascii=False))
 
 
+def record_nonhuman_rejections(snapshot_path, ledger_path,
+                               config_path):
+    """B2人間抽出: 非人間を却下台帳へ記録する（範囲は裁量決定
+    2026-12-08 06:57 JST、components.nonhuman_rejection_ids）。
+    台帳ファイルへ追記のみ・重複なし。変更が無ければ書かない。
+    commit-back は workflow の git add が台帳を含む。"""
+    try:
+        with open(snapshot_path, encoding="utf-8") as fh:
+            snapshot = json.load(fh)
+        with open(config_path, encoding="utf-8") as fh:
+            config = json.load(fh)
+        with open(ledger_path, encoding="utf-8") as fh:
+            ledger = json.load(fh)
+    except (OSError, ValueError):
+        return 0
+    ids = components.nonhuman_rejection_ids(
+        snapshot.get("messages", []),
+        config.get("bot_application_id", ""),
+        {str(c["id"]) for c in config.get("channels", [])})
+    rejected = ledger.setdefault("rejected_message_ids", [])
+    known = {str(x) for x in rejected}
+    added = [i for i in ids if i not in known]
+    if not added:
+        return 0
+    rejected.extend(added)
+    tmp = ledger_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(ledger, fh, ensure_ascii=False, indent=2,
+                  sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, ledger_path)
+    print(f"rejected ledger: +{len(added)} non-human ids")
+    return len(added)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--snapshot", required=True)
@@ -141,6 +179,8 @@ def main():
         REPO, "responder", "longterm", "decision.json"))
     args = parser.parse_args()
 
+    record_nonhuman_rejections(args.snapshot, args.ledger,
+                               args.config)
     results = {}
     for mode in ("recent", "periodic", "longterm"):
         results[mode] = run_selection(
