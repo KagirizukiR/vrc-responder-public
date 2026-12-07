@@ -392,41 +392,124 @@ STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
 # Only fresh relays get this treatment (ack is その場で); older
 # ones stay ordinary random candidates for periodic/longterm.
 DENGON_ACK_MAX_AGE_HOURS = 24
-# 2026-12-08 08:44 JST あ〜る指摘で拡張: 「vc来た人がいれば
-# リマインドよろしく。俺が暫くはダウンして、ここにいないことをね」
-# が旧パターン（伝えて系のみ）に当たらず拾えなかった。依頼表現
-# （リマインドよろしく／伝えておいて等）と、宛先が明示されない
-# 不在連絡型（不在・ダウン・寝落ち等＋伝達依頼、VC/textに来た人
-# への伝達依頼）を拾う。単独の「よろしく」「寝る」「リマインド」
-# だけでは拾わず、通常会話の誤検出を抑える（最終判定はworker）。
+# 2026-12-08 08:44 JST あ〜る指摘で拡張し、08:49 JST 指示で
+# フラグ分類化して大幅拡充: 検出パターンは数多くあるが、LLMを
+# いちいち呼ぶとトークンが洒落にならないため、Git側（機械層）で
+# 引っ掛けるフラグの種類を増やす。フラグは種類ごとに分類し、
+# decision の target.dengon_flags にどのフラグで引っ掛かったかを
+# 残す。LLM判断は引っ掛かったものだけに絞る現行形を維持し、
+# 単独の弱い語（よろしく／寝る／リマインド／連絡して等）では
+# 拾わず、依頼表現・宛先・条件・不在内容との組み合わせで拾う。
+_DENGON_RELAY = (
+    r"(?:伝えて|伝達して|取り次いで|中継して|言っておいて|"
+    r"言っといて|知らせておいて|知らせといて|教えておいて|"
+    r"教えといて|共有しておいて|共有しといて|連絡しておいて|"
+    r"連絡しといて|声を?かけておいて|声を?かけといて|"
+    r"回しておいて|流しておいて|渡しておいて|届けておいて|"
+    r"アナウンスしておいて)")
+# 第三者への行為であることが語形で分かる依頼（〜てあげて）。
+_DENGON_THIRD_PARTY = (
+    r"(?:教えてあげて|知らせてあげて|言ってあげて|"
+    r"連絡してあげて|声を?かけてあげて|伝えてあげて)")
+_DENGON_REMIND = (
+    r"(?:リマインド\s*(?:よろしく|して|お願い|頼む|ください|"
+    r"下さい|しといて|しておいて|しといてください)|"
+    r"リマインドを\s*(?:よろしく|お願い|頼む)|"
+    r"思い出させて|思い出させといて|"
+    r"催促(?:してあげて|しておいて|しといて)|"
+    r"念押し(?:しておいて|しといて))")
+_DENGON_CONDITION = (
+    r"(?:来たら|来た人|会ったら|見かけたら|参加したら|"
+    r"参加した人|入ってきたら|入ってきた人|戻ってきたら|"
+    r"起きたら|オンラインになったら|ログインしたら|"
+    r"現れたら|顔を出したら)")
+_DENGON_BROADCAST = (
+    r"(?:みんな|皆|全員|来た人|参加した人|いる人|来訪者)")
+_DENGON_ABSENCE = (
+    r"(?:不在|いないこと|ここにいない|ダウン|寝落ち|寝る|"
+    r"落ちる|帰れない|帰る|遅れる|遅刻|参加できない|"
+    r"行けない|離席|席を外す|オフライン)")
+# よろしく／お願いと組んでも拾う強い不在表現（寝る＋よろしく等の
+# 通常会話は拾わない）。
+_DENGON_ABSENCE_STRONG = (
+    r"(?:不在|いないこと|ここにいない|ダウンして|"
+    r"参加できない|行けない|遅れる|帰れない)")
+_DENGON_KEEP = (
+    r"(?:覚えておいて|覚えといて|メモしておいて|"
+    r"記録しておいて|預かって|保持しておいて)")
+_DENGON_VERB_LOOSE = (
+    r"(?:伝えて|知らせて|教えて|言っておいて|言っといて|"
+    r"共有して|連絡して|声を?かけて|リマインド)")
+
+# フラグ分類: flag id -> 機械層パターン。
+DENGON_FLAGS = {
+    # 伝達依頼: 伝えて／言っておいて／知らせておいて／
+    # 教えてあげて／声かけてあげて／○○に連絡して 等。
+    "relay_request": re.compile(
+        _DENGON_RELAY + r"|" + _DENGON_THIRD_PARTY +
+        r"|伝言(?:を|があれば)?(?:お願い|頼む|よろしく|預か)" +
+        r"|(?:伝言|メッセージ)を(?:渡して|届けて)" +
+        # 宛先明示の連絡・声かけ依頼（自分宛ては直接依頼なので除外）
+        r"|(?:^|[、。\s])(?!俺に|私に|僕に|自分に)"
+        r"[^、。\s]{1,16}に(?:連絡|声を?かけ)して"),
+    # リマインド依頼: リマインドよろしく／思い出させて／
+    # 忘れないよう伝えて 等。
+    "reminder_request": re.compile(
+        _DENGON_REMIND +
+        r"|忘れないよう.{0,24}(?:伝|言|知らせ|リマインド|"
+        r"声を?かけ|教えて)"),
+    # 条件付き宛先: ○○が来たら／会ったら／参加したら＋伝達依頼。
+    "conditional_recipient": re.compile(
+        _DENGON_CONDITION + r".{0,32}(?:" + _DENGON_RELAY + r"|" +
+        _DENGON_THIRD_PARTY + r"|" + _DENGON_VERB_LOOSE + r")"),
+    # みんな宛て: みんなに／全員に／来た人に＋伝達依頼。
+    "broadcast_recipient": re.compile(
+        _DENGON_BROADCAST + r"に.{0,16}(?:" + _DENGON_RELAY +
+        r"|" + _DENGON_THIRD_PARTY + r"|" + _DENGON_VERB_LOOSE +
+        r")"),
+    # 不在・予定連絡: ダウンする／いない／遅れる等＋依頼表現。
+    "absence_notice": re.compile(
+        _DENGON_ABSENCE + r".{0,48}(?:" + _DENGON_RELAY + r"|" +
+        _DENGON_REMIND + r")" +
+        r"|(?:" + _DENGON_RELAY + r"|" + _DENGON_REMIND +
+        r").{0,48}" + _DENGON_ABSENCE +
+        r"|" + _DENGON_ABSENCE_STRONG +
+        r".{0,40}(?:よろしく|お願い)"),
+    # るる宛て呼びかけ＋依頼の組み合わせ。
+    "ruru_addressed": re.compile(
+        r"るる.{0,24}(?:" + _DENGON_RELAY + r"|" +
+        _DENGON_THIRD_PARTY + r"|" + _DENGON_REMIND + r"|" +
+        _DENGON_KEEP + r"|伝言|" + _DENGON_BROADCAST + r"に)"),
+    # 預かり依頼: 覚えておいて／預かって＋条件・宛先・不在内容。
+    "keep_request": re.compile(
+        _DENGON_KEEP + r".{0,32}(?:" + _DENGON_CONDITION + r"|" +
+        _DENGON_BROADCAST + r"|" + _DENGON_ABSENCE + r")" +
+        r"|(?:" + _DENGON_CONDITION + r"|" + _DENGON_BROADCAST +
+        r").{0,32}" + _DENGON_KEEP),
+}
+
+# 後方互換: 全フラグの和集合。
 DENGON_PATTERN = re.compile(
-    r"伝えて|伝言|言っておいて|言っといて|伝えておいて|"
-    r"伝えてほしい|伝えて欲しい|伝えてください|伝えて下さい|"
-    r"知らせておいて|知らせといて|教えておいて|教えといて|"
-    r"共有しておいて|共有しといて|"
-    # リマインド依頼（依頼表現を伴うものだけ）
-    r"リマインド\s*(よろしく|して|お願い|頼む|ください|下さい|"
-    r"しといて|しておいて|しといてください)|"
-    r"リマインドを\s*(よろしく|お願い|頼む)|"
-    # VC/textに来た人への伝達依頼（宛先は来訪者全般＝みんな宛て）
-    r"(vc|VC|ボイチャ|チャット|テキスト).{0,16}"
-    r"(来た人|来たら|参加した人|入ってきた人|来た方).{0,24}"
-    r"(伝|言|知らせ|リマインド|よろしく|お願い)|"
-    r"(来た人|参加した人).{0,16}(いれば|いたら|には|に).{0,16}"
-    r"(伝|言|知らせ|リマインド)|"
-    # 不在連絡型: 不在・ダウン等の内容＋伝達依頼が同じ発言にある
-    r"(不在|いないこと|ダウン|寝落ち|寝る|落ちる|帰れない|"
-    r"遅れる|参加できない|行けない).{0,40}"
-    r"(伝えて|言っておいて|知らせて|リマインド)|"
-    r"(不在|いないこと|ダウンして).{0,40}よろしく|"
-    r"(伝えて|言っておいて|知らせて|リマインド).{0,40}"
-    r"(不在|いないこと|ダウン|寝落ち|帰れない|遅れる|"
-    r"参加できない|行けない)")
+    "|".join("(?:%s)" % pat.pattern
+             for pat in DENGON_FLAGS.values()))
+
+
+def dengon_flags(msg):
+    """Mechanical dengon flag ids hit by a message (content only).
+
+    Returns the flag classification list recorded on the decision
+    target; empty means the message is not a dengon candidate and
+    never reaches an LLM judgement for dengon purposes.
+    """
+    content = (msg.get("content") if isinstance(msg, dict)
+               else msg) or ""
+    return [flag for flag, pat in DENGON_FLAGS.items()
+            if pat.search(content)]
 
 
 def is_dengon_candidate(msg):
     """Mechanical relay-request look-alike test (content only)."""
-    return bool(DENGON_PATTERN.search(msg.get("content") or ""))
+    return bool(dengon_flags(msg))
 
 
 def parse_ts(value):
@@ -1082,6 +1165,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
     def result(decision, reason, component=None, stage_hours=None,
                target=None, context=None, targets=None,
                contexts=None, mention_kind_value=None,
+               dengon_flag_ids=None,
                transfer_required=False,
                suppress_forward_fallback=False):
         if targets is None:
@@ -1093,6 +1177,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
             "reason": reason,
             "component": component,
             "mention_kind": mention_kind_value,
+            "dengon_flags": dengon_flag_ids or [],
             "stage_hours": stage_hours,
             "target": targets[0] if targets else None,
             "targets": targets,
@@ -1137,11 +1222,13 @@ def decide(snapshot, ledger, config, now, rng, probability,
             annotate_forward_target(target, config)
             target["component"] = "response"
             target["dengon_ack"] = True
+            target["dengon_flags"] = dengon_flags(chosen)
             return result(
                 "reply", "dengon_ack", component="response",
                 stage_hours=_stage_of(ts, stages, now),
                 target=target, context=ctx,
                 mention_kind_value="dengon_ack",
+                dengon_flag_ids=target["dengon_flags"],
                 suppress_forward_fallback=bool(
                     target.get("forward_to_channel_id")))
 
@@ -1167,10 +1254,12 @@ def decide(snapshot, ledger, config, now, rng, probability,
             target.get("reply_to_news_webhook")
             or kind == "reply_to_webhook")
         content_less = is_content_less(chosen)
+        target["dengon_flags"] = dengon_flags(chosen)
         return result(
             "reply", "mention", component="response",
             stage_hours=_stage_of(ts, stages, now), target=target,
             context=ctx, mention_kind_value=kind,
+            dengon_flag_ids=target["dengon_flags"],
             transfer_required=(
                 kind == "reply_to_webhook" and not content_less),
             suppress_forward_fallback=(
