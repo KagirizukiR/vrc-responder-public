@@ -142,7 +142,8 @@ def counted_random_posts(ledger):
     for post in ledger.get("posts", []):
         if post.get("kind", "reply") != "reply":
             continue
-        if post.get("reason") in ("mention", "transfer"):
+        if post.get("reason") in ("mention", "transfer",
+                                   "dengon_ack"):
             continue
         if post.get("resend"):
             continue

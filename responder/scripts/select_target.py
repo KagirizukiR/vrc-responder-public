@@ -249,6 +249,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -378,6 +379,27 @@ DEFAULT_LIMITS = {
 # reporting value for mention decisions and for
 # snapshot_scan.py's index display.
 STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
+
+# 伝言受付の最優先応答 (2026-12-08 08:33 JST, あ〜る): a message
+# that mechanically looks like a relay request (伝言意図) in a reply
+# target channel is treated at response-module priority: it is
+# selected before every other candidate and is exempt from the
+# role filter, the consecutive-reply limit, the hourly caps and
+# the random gate, so the sender always gets an acknowledgement
+# (宛先と内容の復唱) and can tell the relay was understood. The
+# worker LLM makes the final dengon judgement; a false positive
+# is recorded in the rejection ledger so it never re-wakes.
+# Only fresh relays get this treatment (ack is その場で); older
+# ones stay ordinary random candidates for periodic/longterm.
+DENGON_ACK_MAX_AGE_HOURS = 24
+DENGON_PATTERN = re.compile(
+    r"伝えて|伝言|言っておいて|言っといて|伝えておいて|"
+    r"伝えてほしい|伝えて欲しい|伝えてください|伝えて下さい")
+
+
+def is_dengon_candidate(msg):
+    """Mechanical relay-request look-alike test (content only)."""
+    return bool(DENGON_PATTERN.search(msg.get("content") or ""))
 
 
 def parse_ts(value):
@@ -797,9 +819,21 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         if not _is_human_message(
                 msg, config.get("bot_application_id", "")):
             continue
+        # 伝言受付 (dengon ack, 2026-12-08 08:33 JST): a relay-
+        # request look-alike in a reply target channel, at most
+        # DENGON_ACK_MAX_AGE_HOURS old, is response-module class.
+        home_id = msg.get("parent_id") if msg.get("is_thread") \
+            else msg.get("channel_id")
+        scope = msg.get("scope")
+        dengon_ack = (
+            kind is None
+            and str(home_id) in target_channels
+            and (scope is None or scope == "reply")
+            and is_dengon_candidate(msg))
         # 1.2 Role extraction: random candidates only. Mention /
-        # reply triggers from the response module are role-exempt.
-        if kind is None and not _has_required_role(
+        # reply triggers from the response module are role-exempt,
+        # and so is a dengon-ack candidate.
+        if kind is None and not dengon_ack and not _has_required_role(
                 msg, required_role_id):
             continue
         # 1.5 Ledger reference: replied/permanently failed targets
@@ -812,8 +846,15 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
         # 応答（メンション系）に年齢上限は無い。168h bound は
-        # ランダム候補のみ。
-        if ts > now or (kind is None and max_start is not None
+        # ランダム候補のみ。伝言受付は24h以内だけ最優先扱いし、
+        # それより古いものは通常のランダム候補に戻す。
+        if dengon_ack and ts < now - timedelta(
+                hours=DENGON_ACK_MAX_AGE_HOURS):
+            dengon_ack = False
+            if not _has_required_role(msg, required_role_id):
+                continue
+        if ts > now or (kind is None and not dengon_ack
+                        and max_start is not None
                         and ts < max_start):
             continue
         if not (msg.get("content") or "").strip():
@@ -841,13 +882,14 @@ def collect_candidates(snapshot, ledger, config, limits, now,
                     and empty_content_cutoff is not None
                     and ts < empty_content_cutoff):
                 continue
-        if kind is not None:
+        if kind is not None or dengon_ack:
             # Mention candidates (pinged mentions, ping-less
             # replies to the bot, replies to the bunshin's notes)
             # come from ANY channel in the snapshot (reply targets
             # + mention-scan channels), bypassing the role filter
-            # (see docstring).
-            kinds[str(msg.get("id"))] = kind
+            # (see docstring). Dengon-ack candidates likewise
+            # bypass the consecutive-reply limit below.
+            kinds[str(msg.get("id"))] = kind or "dengon_ack"
             candidates.append((ts, msg))
             continue
         # Random candidates: reply targets only. Snapshots taken
@@ -1054,11 +1096,34 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if not candidates:
         return result("none", "no_candidates")
 
+    # 伝言受付 first of all (2026-12-08 08:33 JST, あ〜る):
+    # before mentions, random candidates, caps and the random
+    # gate, so the acknowledgement never drops. Oldest first.
+    if selection_mode not in ("periodic", "longterm"):
+        dengons = sorted(
+            ((ts, msg) for ts, msg in candidates
+             if kinds.get(str(msg.get("id"))) == "dengon_ack"),
+            key=lambda p: (p[0], str(p[1].get("id"))))
+        if dengons:
+            ts, chosen = dengons[0]
+            target, ctx = with_context(snapshot_by_id, chosen)
+            annotate_forward_target(target, config)
+            target["component"] = "response"
+            target["dengon_ack"] = True
+            return result(
+                "reply", "dengon_ack", component="response",
+                stage_hours=_stage_of(ts, stages, now),
+                target=target, context=ctx,
+                mention_kind_value="dengon_ack",
+                suppress_forward_fallback=bool(
+                    target.get("forward_to_channel_id")))
+
     # Response module first, regardless of random caps and of how
     # old the trigger is within the eligible lookback.
     mentions = sorted(
         ((ts, msg) for ts, msg in candidates
-         if str(msg.get("id")) in kinds),
+         if kinds.get(str(msg.get("id"))) != "dengon_ack"
+         and str(msg.get("id")) in kinds),
         key=lambda p: (p[0], str(p[1].get("id"))))
     if mentions and selection_mode not in ("periodic", "longterm"):
         ts, chosen = mentions[0]

@@ -394,7 +394,8 @@ def main():
             created = parse_ts(str(item.get("created_at", "")))
         except ValueError:
             created = now
-        priority = {"mention": 0, "transfer": 1}.get(
+        priority = {"mention": 0, "dengon_ack": 0,
+                    "transfer": 1}.get(
             item.get("reason"), 2)
         return (priority, created)
 
@@ -597,14 +598,16 @@ def main():
         )
         component = None
         if kind == "reply":
-            if item.get("reason") == "mention":
+            if item.get("reason") in ("mention", "dengon_ack"):
                 component = "response"
             elif item.get("component") in ("recent", "longterm",
                                            "post"):
                 component = item["component"]
             else:
                 component = "periodic"
-        if (kind == "reply" and item.get("reason") != "mention"
+        if (kind == "reply"
+                and item.get("reason") not in ("mention",
+                                               "dengon_ack")
                 and not is_resend):
             cap_counts = cap_accounting \
                 .random_posts_last_hour_by_component(ledger, now)
@@ -658,7 +661,9 @@ def main():
                         content = f"{content}\n分身の返信: {url}"
                     break
         # 投稿直前の連続再判定（ランダム系のみ、応答/投稿/転送除外）。
-        if (kind == "reply" and item.get("reason") != "mention"
+        if (kind == "reply"
+                and item.get("reason") not in ("mention",
+                                               "dengon_ack")
                 and component != "post" and not args.dry_run
                 and token and not item.get("forward_to_channel_id")):
             try:
