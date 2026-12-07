@@ -95,9 +95,24 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     the snapshot index. Periodic selection runs on the same
     base as recent (VM hook poll 3min -> public workflow fetch
     + decision -> VM worker wake; 2026-12-07 21:54 JST).
+  * long-term component (長期コンポーネント, 2026-12-07 21:57
+    JST, あ〜る): --selection-mode longterm pools random
+    candidates at least 1 week old in stages
+    limits.longterm_band_edges_hours (default [168, 720, 2160,
+    4320, 8760] = 1週間/1カ月/3カ月/6カ月/1年 stage starts,
+    final stage open-ended); youngest non-empty stage, oldest
+    first within it. Judgment is stricter than the usual 6
+    rejection types: reply only when interesting and especially
+    reference-worthy, with wording that shows deliberate reaction
+    to something old (worker instruction). Same 3-min base, but
+    the hook wakes it at most once per
+    limits.longterm_min_wake_interval_hours (6h). Fetch remains
+    latest 100/channel, so old candidates exist only where the
+    snapshot retains them (quiet channels/threads).
   * hourly caps (recent/periodic split 2026-12-06 09:13 JST;
     raised 2026-12-07 02:12 JST, あ〜る):
-    recent 30/hour, periodic 10/hour, combined 40/hour. Caps apply
+    recent 30/hour, periodic 20/hour (raised 2026-12-07 21:57
+    JST), long-term 1/hour, combined 40/hour (unchanged). Caps apply
     ONLY to automatic (random) replies, both counting and
     blocking. A mention/response trigger is answered even when
     every random cap is full. What counts is defined by the
@@ -298,7 +313,8 @@ DEFAULT_LIMITS = {
     # Fallbacks only; responder/config.json limits are the source
     # of truth and override these (recent/periodic split
     # 2026-12-06 09:13 JST; caps raised 2026-12-07 02:12 JST,
-    # あ〜る: recent 30/hour, periodic 10/hour, combined 40/hour;
+    # あ〜る: recent 30/hour, periodic 20/hour (2026-12-07 21:57
+    # JST), long-term 1/hour, combined 40/hour (unchanged);
     # cooldown remains abolished).
     # Recent window (redesign 2026-12-07 21:54 JST, あ〜る): the
     # 1h-vs-3h diff is abolished; unreplied (ledger-checked)
@@ -310,7 +326,12 @@ DEFAULT_LIMITS = {
     # redesign -- decision targets/contexts are lists).
     "recent_max_simultaneous_replies": 1,
     "recent_max_posts_per_hour": 30,
-    "periodic_max_posts_per_hour": 10,
+    "periodic_max_posts_per_hour": 20,
+    # Long-term component (2026-12-07 21:57 JST): stage start
+    # ages 1週間/1カ月/3カ月/6カ月/1年, final stage open-ended.
+    "longterm_band_edges_hours": [168, 720, 2160, 4320, 8760],
+    "longterm_max_posts_per_hour": 1,
+    "longterm_min_wake_interval_hours": 6,
     "combined_max_posts_per_hour": 40,
     "cooldown_minutes": 0,
     # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
@@ -679,7 +700,7 @@ def recent_metadata_entries(snapshot, config, limits, now,
 
 
 def collect_candidates(snapshot, ledger, config, limits, now,
-                       excluded_ids=None):
+                       excluded_ids=None, max_age_hours=None):
     """Collect every eligible candidate under the module's rules.
 
     Returns (candidates, kinds, snapshot_by_id, stages,
@@ -738,7 +759,12 @@ def collect_candidates(snapshot, ledger, config, limits, now,
     required_role_id = str(
         (config.get("required_role") or {}).get("id") or ""
     )
-    max_start = now - timedelta(hours=stages[-1])
+    # Eligibility bound: 168h by default; the long-term component
+    # passes max_age_hours=None explicitly via decide() to lift
+    # it (stages[-1] is only the periodic ceiling).
+    bound = stages[-1] if max_age_hours is None else max_age_hours
+    max_start = (None if bound == float("inf")
+                 else now - timedelta(hours=bound))
     empty_cutoff_raw = (config.get("response_module") or {}).get(
         "empty_content_trigger_cutoff")
     try:
@@ -776,7 +802,7 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             ts = parse_ts(msg["timestamp"])
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
-        if ts < max_start or ts > now:
+        if (max_start is not None and ts < max_start) or ts > now:
             continue
         if not (msg.get("content") or "").strip():
             # Random candidates still need text -- with one
@@ -878,6 +904,19 @@ def periodic_band_pool(candidates, edges, now):
     return components.periodic_band_pool(candidates, edges, now)
 
 
+def longterm_band_edges(limits):
+    """Stage start ages (hours) for long-term selection."""
+    edges = limits.get("longterm_band_edges_hours")
+    if not edges:
+        edges = DEFAULT_LIMITS["longterm_band_edges_hours"]
+    return sorted(edges)
+
+
+def longterm_band_pool(candidates, edges, now):
+    """Long-term stage pool (components.longterm_band_pool)."""
+    return components.longterm_band_pool(candidates, edges, now)
+
+
 def annotate_forward_target(target, config):
     """Mark a chosen target whose home channel replies via forward.
 
@@ -926,13 +965,17 @@ def decide(snapshot, ledger, config, now, rng, probability,
     # replied/failed ids never reach either pool (the abolished
     # 1h-vs-3h diff is replaced by this ledger check alone).
     candidates, kinds, snapshot_by_id, stages, _channel_states = \
-        collect_candidates(snapshot, ledger, config, limits, now,
-                           excluded_ids=excluded_ids)
+        collect_candidates(
+            snapshot, ledger, config, limits, now,
+            excluded_ids=excluded_ids,
+            max_age_hours=(float("inf")
+                           if selection_mode == "longterm"
+                           else None))
     random_candidates = [
         (ts, msg) for ts, msg in candidates
         if str(msg.get("id")) not in kinds
     ]
-    pool = ([] if selection_mode == "periodic" else
+    pool = ([] if selection_mode in ("periodic", "longterm") else
             components.recent_pool(
                 random_candidates, recent_window, now))
     recent_stats = {
@@ -975,7 +1018,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
         ((ts, msg) for ts, msg in candidates
          if str(msg.get("id")) in kinds),
         key=lambda p: (p[0], str(p[1].get("id"))))
-    if mentions and selection_mode != "periodic":
+    if mentions and selection_mode not in ("periodic", "longterm"):
         ts, chosen = mentions[0]
         target, ctx = with_context(snapshot_by_id, chosen)
         annotate_forward_target(target, config)
@@ -1039,6 +1082,30 @@ def decide(snapshot, ledger, config, now, rng, probability,
         return result("none", "no_recent_candidates",
                       component="recent",
                       stage_hours=recent_window)
+
+    if selection_mode == "longterm":
+        staged = longterm_band_pool(
+            random_candidates, longterm_band_edges(limits), now)
+        if not staged:
+            return result("none", "no_longterm_candidates",
+                          component="longterm")
+        stage_start, queue = staged
+        if cap_counts.get("longterm", 0) >= limits[
+                "longterm_max_posts_per_hour"]:
+            return result("none", "hourly_cap",
+                          component="longterm",
+                          stage_hours=stage_start)
+        if not components.random_gate(
+                rng, limits["random_probability"]):
+            return result("none", "random_gate",
+                          component="longterm",
+                          stage_hours=stage_start)
+        target, ctx = with_context(snapshot_by_id, queue[0][1])
+        annotate_forward_target(target, config)
+        target["component"] = "longterm"
+        return result(
+            "reply", "random", component="longterm",
+            stage_hours=stage_start, target=target, context=ctx)
 
     # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
     # あ〜る; first edge 3h since 2026-12-07 21:54 JST): start
@@ -1136,12 +1203,14 @@ def main():
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--random-probability", type=float, default=None)
     parser.add_argument(
-        "--selection-mode", choices=("all", "recent", "periodic"),
+        "--selection-mode",
+        choices=("all", "recent", "periodic", "longterm"),
         default="all",
         help="recent = response triggers + recent window pool "
              "only; periodic = periodic age bands only (youngest "
              "non-empty age band from periodic_band_edges_hours, "
-             "oldest first within the band; no response/recent)")
+             "oldest first within the band; no response/recent); "
+             "longterm = 1-week-plus stages only")
     parser.add_argument("--brief", action="store_true",
                         help="metadata-only output (no message text)")
     parser.add_argument(

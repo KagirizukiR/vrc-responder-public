@@ -11,8 +11,9 @@ Rules (spec changes 2026-12-06 03:00 and 03:02 JST, あ〜る;
 recent/periodic split 2026-12-06 09:13 JST):
   * The hourly caps apply ONLY to random (automatic) replies --
     both what is counted and what is blocked. Recent replies are
-    capped at 30/hour, periodic replies at 10/hour, and the two
-    together at 40/hour (caps raised 2026-12-07 02:12 JST, あ〜る;
+    capped at 30/hour, periodic replies at 20/hour (raised 2026-12-07 21:57 JST,
+    あ〜る), long-term replies at 1/hour, and all together at
+    40/hour (combined unchanged; caps raised 2026-12-07 02:12 JST, あ〜る;
     config limits.recent_max_posts_per_hour /
     periodic_max_posts_per_hour / combined_max_posts_per_hour).
     Attribution is the ledger post's "component" field ("recent" or
@@ -52,7 +53,7 @@ recent/periodic split 2026-12-06 09:13 JST):
   * Reactions (kind="reaction", spec 2026-12-06 23:49 JST, あ〜る)
     are not replies either: a reaction-only response to an image
     post consumes NOTHING from the recent / periodic / combined
-    caps (30 / 10 / 40 per hour since 2026-12-07 02:12 JST).
+    caps (30 / 20 / 1 long-term / 40 combined per hour).
     Rationale: a reaction posts no message into the channel
     (no noise, no consecutive-post run, nothing for the crew to
     scroll past), so the flood the caps exist to prevent cannot
@@ -138,17 +139,19 @@ def counted_random_posts(ledger):
 def post_component(post):
     """Cap attribution for a counted random post.
 
-    Only an explicit "recent" attribution is recent-side; every
-    other random post, including legacy ledger entries written
-    before the split, is periodic-side.
+    Explicit "recent"/"longterm" attributions are their own side;
+    every other random post, including legacy ledger entries
+    written before the split, is periodic-side.
     """
-    return "recent" if post.get("component") == "recent" else "periodic"
+    component = post.get("component")
+    return component if component in ("recent", "longterm") \
+        else "periodic"
 
 
 def random_posts_last_hour_by_component(ledger, now):
     """Counted random posts in the last hour, split by component."""
     cutoff = now - CAP_WINDOW
-    counts = {"recent": 0, "periodic": 0, "total": 0}
+    counts = {"recent": 0, "periodic": 0, "longterm": 0, "total": 0}
     for post in counted_random_posts(ledger):
         try:
             if parse_ts(post["posted_at"]) < cutoff:

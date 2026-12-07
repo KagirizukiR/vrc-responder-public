@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""GitHub Actions side: recent + periodic decisions.
+"""GitHub Actions side: recent + periodic + longterm decisions.
 
 Runs select_target.py in --selection-mode recent (response
 triggers + recent window pool) and --selection-mode periodic
 (age bands from 3h), brief mode, and writes
 responder/recent/decision.json and
-responder/periodic/decision.json. Pure set operations on the
+responder/periodic/decision.json and (長期コンポーネント,
+2026-12-07 21:57 JST) --selection-mode longterm writing
+responder/longterm/decision.json. Pure set operations on the
 snapshot and the ledger -- no LLM, no reply text is created
 here. The VM hooks only watch the decision files and wake an
 LLM when one carries an un-woken decision=reply.
@@ -110,10 +112,13 @@ def main():
         REPO, "responder", "recent", "decision.json"))
     parser.add_argument("--periodic-output", default=os.path.join(
         REPO, "responder", "periodic", "decision.json"))
+    parser.add_argument("--longterm-output", default=os.path.join(
+        REPO, "responder", "longterm", "decision.json"))
     args = parser.parse_args()
 
     for mode, output in (("recent", args.output),
-                         ("periodic", args.periodic_output)):
+                         ("periodic", args.periodic_output),
+                         ("longterm", args.longterm_output)):
         result = run_selection(
             args.snapshot, args.ledger, args.config, mode)
         write_decision(

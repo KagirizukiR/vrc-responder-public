@@ -190,6 +190,45 @@ def periodic_band_pool(candidates, edges, now):
     return upper, queue
 
 
+def longterm_band_pool(candidates, edges, now):
+    """Long-term stage pool (長期コンポーネント, 2026-12-07 21:57 JST).
+
+    ``edges`` are stage START ages in hours (default
+    [168, 720, 2160, 4320, 8760] = 1週間/1カ月/3カ月/6カ月/1年).
+    Stages are [edges[i], edges[i+1]) plus the final open-ended
+    stage [edges[-1], infinity). The youngest non-empty stage is
+    the only pool, oldest-first within it (same principle as the
+    periodic bands). Returns ``(stage_start_hours, queue)`` or
+    ``None``.
+    """
+    edges = [float(edge) for edge in (edges or [])]
+    if not edges:
+        return None
+    now = parse_ts(now)
+    by_stage = {}
+    for ts, msg in candidates or []:
+        ts = parse_ts(ts)
+        age_hours = (now - ts).total_seconds() / 3600.0
+        if age_hours < edges[0]:
+            continue
+        stage = len(edges) - 1
+        for i in range(len(edges) - 1):
+            if edges[i] <= age_hours < edges[i + 1]:
+                stage = i
+                break
+        by_stage.setdefault(stage, []).append((ts, msg))
+    if not by_stage:
+        return None
+    stage = min(by_stage)
+    queue = sorted(
+        by_stage[stage],
+        key=lambda pair: (pair[0], _message_id(pair[1])))
+    start = edges[stage]
+    if start.is_integer():
+        start = int(start)
+    return start, queue
+
+
 def home_channel_id(message):
     """Configured home channel: parent for threads, itself otherwise."""
     msg = message if isinstance(message, dict) else {}

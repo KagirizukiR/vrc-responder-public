@@ -23,7 +23,7 @@ name: Responder recent+periodic component (public shell)
 #   2. copies the responder scripts into the private checkout,
 #   3. fetches a fresh snapshot with the bot token and computes the
 #      recent + periodic decisions (set operations only, no LLM),
-#   4. commits snapshot / recent+periodic decision.json back to the
+#   4. commits snapshot / recent+periodic+longterm decision.json back to the
 #      PRIVATE repo. Message bodies exist only in the runner's memory
 #      and in the private repo — never in this public repo.
 #
@@ -100,9 +100,9 @@ jobs:
           # remain in git history; this only bounds clone size.
           ls responder/inbox/snapshot-*.json 2>/dev/null | sort | head -n -48 | xargs -r rm -f
           git checkout -- responder/scripts
-          mkdir -p responder/inbox responder/recent responder/periodic
-          touch responder/recent/decision.json responder/periodic/decision.json
-          git add responder/inbox responder/recent/decision.json responder/periodic/decision.json
+          mkdir -p responder/inbox responder/recent responder/periodic responder/longterm
+          touch responder/recent/decision.json responder/periodic/decision.json responder/longterm/decision.json
+          git add responder/inbox responder/recent/decision.json responder/periodic/decision.json responder/longterm/decision.json
           if git diff --cached --quiet; then
             echo "no changes"
           else

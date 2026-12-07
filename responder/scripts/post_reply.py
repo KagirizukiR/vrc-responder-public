@@ -12,7 +12,7 @@ by the Muse worker, each shaped as:
     "channel_id": "...",
     "content": "reply text",
     "reason": "mention" | "random" | "transfer",
-    "component": "response" | "recent" | "periodic",
+    "component": "response" | "recent" | "periodic" | "longterm",
     "created_at": "ISO-8601"
   }
 Transfer notices (response module) are plain messages to ざつだん！
@@ -52,7 +52,8 @@ over-limit post):
   * a target_message_id already in responder/state/ledger.json is skipped
   * hourly caps and cooldown (recent/periodic split 2026-12-06
     09:13 JST, accounting shared with select_target.py via
-    cap_accounting.py): recent 30/hour, periodic 10/hour, combined
+    cap_accounting.py): recent 30/hour, periodic 20/hour,
+    long-term 1/hour, combined
     40/hour (raised 2026-12-07 02:12 JST, あ〜る), applying ONLY
     to random replies -- counting and
     blocking alike. Attribution is the outbox/ledger "component"
@@ -306,8 +307,9 @@ def main():
     config = load_json(CONFIG_PATH, {})
     limits_cfg = config.get("limits", {})
     component_caps = {
-        "recent": limits_cfg.get("recent_max_posts_per_hour", 10),
-        "periodic": limits_cfg.get("periodic_max_posts_per_hour", 5),
+        "recent": limits_cfg.get("recent_max_posts_per_hour", 30),
+        "periodic": limits_cfg.get("periodic_max_posts_per_hour", 20),
+        "longterm": limits_cfg.get("longterm_max_posts_per_hour", 1),
     }
     combined_cap = limits_cfg.get("combined_max_posts_per_hour", 15)
     cooldown_minutes = config.get("limits", {}).get(
@@ -578,8 +580,8 @@ def main():
         if kind == "reply":
             if item.get("reason") == "mention":
                 component = "response"
-            elif item.get("component") == "recent":
-                component = "recent"
+            elif item.get("component") in ("recent", "longterm"):
+                component = item["component"]
             else:
                 component = "periodic"
         if (kind == "reply" and item.get("reason") != "mention"
