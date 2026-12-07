@@ -1,0 +1,114 @@
+name: Bot rename (one-shot, owner instruction 2026-12-08)
+
+# One-shot: rename the bunshin bot to 「るる」 (owner instruction
+# 2026-12-08 04:08 JST). Tries PATCH /users/@me with
+# username="るる" first; Discord usernames only allow lowercase
+# latin letters, digits, underscores and periods, so that is
+# expected to be rejected by validation. In that case it falls
+# back to global_name (display name) = 「るる」, which does allow
+# Japanese. The result (status codes and the resulting
+# username/global_name only, never the token) is committed back
+# to this repo as bot-rename-result.json so the VM side can read
+# the outcome. Triggered by workflow_dispatch or by pushing a
+# request file under bot-rename-requests/.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "bot-rename-requests/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bot-rename
+  cancel-in-progress: false
+
+jobs:
+  rename:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout this public repo
+        uses: actions/checkout@v4
+
+      - name: Rename bot to るる via Discord API
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request, urllib.error, datetime
+
+          token = os.environ["DISCORD_BOT_TOKEN"]
+
+          def patch(payload):
+              req = urllib.request.Request(
+                  "https://discord.com/api/v10/users/@me",
+                  data=json.dumps(payload).encode("utf-8"),
+                  method="PATCH",
+                  headers={
+                      "Authorization": "Bot " + token,
+                      "Content-Type": "application/json",
+                      "User-Agent": "DiscordBot (vrc-responder-public, 1.0)",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return resp.status, json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as e:
+                  body = e.read().decode("utf-8", "replace")
+                  try:
+                      return e.code, json.loads(body)
+                  except Exception:
+                      return e.code, {"raw": body[:500]}
+
+          result = {
+              "requested_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "target_name": "るる",
+          }
+
+          status, body = patch({"username": "るる"})
+          result["username_attempt"] = {
+              "status": status,
+              "username": body.get("username"),
+              "global_name": body.get("global_name"),
+              "error": body.get("message") if status >= 400 else None,
+              "errors": body.get("errors") if status >= 400 else None,
+          }
+          print("username attempt:", status, body.get("username"), body.get("message"))
+
+          if status >= 400:
+              status2, body2 = patch({"global_name": "るる"})
+              result["global_name_attempt"] = {
+                  "status": status2,
+                  "username": body2.get("username"),
+                  "global_name": body2.get("global_name"),
+                  "error": body2.get("message") if status2 >= 400 else None,
+                  "errors": body2.get("errors") if status2 >= 400 else None,
+              }
+              print("global_name attempt:", status2, body2.get("global_name"), body2.get("message"))
+
+          with open("bot-rename-result.json", "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+      - name: Commit result back
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add bot-rename-result.json
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "Bot rename result"
+            for attempt in 1 2 3 4 5; do
+              if git push origin HEAD:main; then break; fi
+              if [ "$attempt" = 5 ]; then echo "push failed" >&2; exit 1; fi
+              git fetch origin main
+              git rebase origin/main
+              sleep $((attempt * 2))
+            done
+          fi
