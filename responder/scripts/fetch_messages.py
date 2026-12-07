@@ -119,6 +119,12 @@ original cannot be resolved at all (deleted, or the fallback fetch
 failed), the flags stay false and the reply is undetectable -- the
 same limitation as the reply-context feature above.
 
+Embed bodies (2026-12-08 JST, あ〜る): voice-log events from
+Carl-bot arrive as embeds with empty message content. normalise
+therefore records bounded embed text (title/description/author/
+footer/fields) next to embed_count so downstream code can identify
+the event and participant without another Discord request.
+
 Image posts (spec change 2026-12-06 23:49 JST, あ〜る): the bunshin
 must be able to actually LOOK at posted images and react to them.
 normalise therefore records, per message, an "attachments" list
@@ -292,6 +298,55 @@ def attachment_details(raw):
     return out
 
 
+def _bounded_text(value, limit=1000):
+    text = str(value or "")
+    return text[:limit]
+
+
+def embed_details(raw):
+    """Bounded embed bodies for one message.
+
+    Discord returns the full embed objects in the message payload;
+    counts alone made Carl-bot voice-log events indistinguishable.
+    Keep the text-bearing parts needed downstream (title,
+    description, author, footer and fields), with conservative
+    caps so a pathological embed cannot bloat every snapshot.
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    out = []
+    for embed in (raw.get("embeds") or [])[:10]:
+        if not isinstance(embed, dict):
+            continue
+        author = embed.get("author") or {}
+        footer = embed.get("footer") or {}
+        fields = []
+        for field in (embed.get("fields") or [])[:25]:
+            if not isinstance(field, dict):
+                continue
+            fields.append({
+                "name": _bounded_text(field.get("name"), 256),
+                "value": _bounded_text(field.get("value"), 1024),
+                "inline": bool(field.get("inline")),
+            })
+        out.append({
+            "title": _bounded_text(embed.get("title"), 256),
+            "description": _bounded_text(
+                embed.get("description"), 4096),
+            "url": _bounded_text(embed.get("url"), 1024),
+            "color": embed.get("color"),
+            "timestamp": embed.get("timestamp") or "",
+            "author": {
+                "name": _bounded_text(author.get("name"), 256),
+                "url": _bounded_text(author.get("url"), 1024),
+            },
+            "footer": {
+                "text": _bounded_text(footer.get("text"), 2048),
+            },
+            "fields": fields,
+        })
+    return out
+
+
 def normalise_reference(raw_ref):
     """Normalise an embedded referenced_message payload (or None)."""
     if not isinstance(raw_ref, dict):
@@ -313,6 +368,7 @@ def normalise_reference(raw_ref):
         ),
         "content": raw_ref.get("content", "") or "",
         **content_metadata(raw_ref),
+        "embeds": embed_details(raw_ref),
         "attachments": attachment_details(raw_ref),
         # Message type / flags (2026-12-06): empty-content replies
         # that Discord then refused to answer with HTTP 400 could
@@ -407,6 +463,7 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None):
         ),
         "content": content,
         **content_metadata(raw),
+        "embeds": embed_details(raw),
         "attachments": attachment_details(raw),
         # Raw message type / flags; see normalise_reference.
         "message_type": raw.get("type"),
