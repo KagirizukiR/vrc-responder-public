@@ -18,7 +18,7 @@ Design rules for this layer:
 * Existing scripts delegate to these primitives instead of keeping
   private copies of the same rule.  In particular select_target.py
   uses this module for human/role extraction, ledger exclusion,
-  recent comparison, periodic age bands, consecutive state, and the
+  recent window pool, periodic age bands, consecutive state, and the
   random gate/choice.
 """
 
@@ -127,72 +127,30 @@ def ledger_filter(messages, ledger, excluded_ids=None):
     return kept, dropped
 
 
-def recent_reference_ids(log, limits, now, snapshot_id=None):
-    """1.521/1.54 reference set from the recent metadata log.
+def recent_pool(candidates, window_hours, now):
+    """Recent-component pool (redesign 2026-12-07 21:54 JST).
 
-    Entries first recorded from the current snapshot are excluded so
-    repeated selection in one judge phase does not move the baseline.
+    The 1h-vs-3h truly-new diff is abolished: the ledger alone
+    decides who is already replied to (ledger_filter runs before
+    this), and every remaining random candidate younger than
+    ``window_hours`` (default 3h, matching the periodic bands'
+    first edge) is in the recent pool. ``candidates`` is an
+    iterable of ``(timestamp, message)`` pairs; returns the
+    messages, oldest first. A candidate exactly ``window_hours``
+    old belongs to the periodic side, not here.
     """
-    limits = limits or {}
     try:
-        reference_hours = float(limits.get("recent_reference_hours", 3))
+        window = float(window_hours)
     except (TypeError, ValueError):
-        reference_hours = 3
+        window = 3
     now = parse_ts(now)
-    cutoff = now - timedelta(hours=reference_hours)
-    ids = set()
-    for entry in (log or {}).get("entries", []):
-        if snapshot_id and str(
-                entry.get("first_seen_snapshot") or "") == str(snapshot_id):
-            continue
-        try:
-            ts = parse_ts(entry["timestamp"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if cutoff <= ts <= now:
-            ids.add(str(entry.get("id")))
-    return ids
-
-
-def truly_new_recent_ids(entries, reference_ids):
-    """1.54 comparison: searched ids absent from the reference set."""
-    reference = {str(x) for x in (reference_ids or [])}
-    return {
-        str(entry["id"]) for entry in (entries or [])
-        if str(entry.get("id")) not in reference
-    }
-
-
-def updated_recent_log(log, entries, now, snapshot_id):
-    """Pure form of 1.521 recent-metadata saving.
-
-    Returns ``(new_log, changed)`` and never writes a file.  Existing
-    ids keep their first-seen record; entries are never deleted, so
-    older entries remain the past log for 1.522.
-    """
-    now = parse_ts(now)
-    by_id = {
-        str(entry.get("id")): dict(entry)
-        for entry in (log or {}).get("entries", [])
-        if isinstance(entry, dict)
-    }
-    changed = False
-    for entry in entries or []:
-        mid = str(entry["id"])
-        if mid in by_id:
-            continue
-        saved = dict(entry)
-        saved["first_seen_at"] = now.isoformat()
-        saved["first_seen_snapshot"] = snapshot_id or ""
-        by_id[mid] = saved
-        changed = True
-    new_log = {
-        "version": 1,
-        "entries": sorted(
-            by_id.values(),
-            key=lambda e: (e.get("timestamp") or "", str(e.get("id")))),
-    }
-    return new_log, changed
+    pool = []
+    for ts, msg in candidates or []:
+        age_hours = (now - parse_ts(ts)).total_seconds() / 3600.0
+        if 0 <= age_hours < window:
+            pool.append((parse_ts(ts), msg))
+    pool.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
+    return [msg for _ts, msg in pool]
 
 
 def periodic_band_pool(candidates, edges, now):
@@ -331,3 +289,28 @@ def seeded_random(seed=None):
 
 def utc_now():
     return datetime.now(timezone.utc)
+
+
+def random_gate_choices(rng, pool, probability, count=1):
+    """2. random component, multi-target form.
+
+    Gate first (one ``rng.random()``), then up to ``count``
+    distinct uniform choices without replacement. ``count`` is
+    the configurable simultaneous-reply count
+    (limits.recent_max_simultaneous_replies, default 1); with
+    count=1 this consumes the RNG exactly like
+    random_gate_choice. Returns ``(passed, [chosen, ...])``.
+    """
+    if not random_gate(rng, probability):
+        return False, []
+    pool = list(pool or [])
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        count = 1
+    count = max(0, min(count, len(pool)))
+    if count == 0:
+        return True, []
+    if count == 1:
+        return True, [rng.choice(pool)]
+    return True, rng.sample(pool, count)

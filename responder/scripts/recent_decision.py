@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""GitHub Actions side: recent-component decision for the responder.
+"""GitHub Actions side: recent + periodic decisions.
 
-Runs select_target.py in --selection-mode recent (response triggers +
-truly-new recent candidates only; NO periodic fallback), brief mode,
-and writes responder/recent/decision.json. Pure set operations on the
-snapshot, the ledger and the recent metadata log -- no LLM, no reply
-text is created here. The VM hook only watches decision.json and wakes
-an LLM when it carries an un-woken decision=reply.
+Runs select_target.py in --selection-mode recent (response
+triggers + recent window pool) and --selection-mode periodic
+(age bands from 3h), brief mode, and writes
+responder/recent/decision.json and
+responder/periodic/decision.json. Pure set operations on the
+snapshot and the ledger -- no LLM, no reply text is created
+here. The VM hooks only watch the decision files and wake an
+LLM when one carries an un-woken decision=reply.
+
+Periodic selection moved onto this same base on 2026-12-07
+21:54 JST (あ〜る): VM hook poll 3min -> public workflow fetch
++ decision computation -> VM worker wake, exactly like recent.
+The old VM-side 10-minute mechanical selection is abolished.
 """
 import argparse
 import json
@@ -30,6 +37,68 @@ TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
                "forward_to_channel_id")
 
 
+def run_selection(snapshot, ledger, config, mode):
+    proc = subprocess.run(
+        [sys.executable, SELECT,
+         "--snapshot", snapshot,
+         "--ledger", ledger,
+         "--config", config,
+         "--selection-mode", mode,
+         "--brief"],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        raise SystemExit(proc.returncode or 1)
+    return json.loads(proc.stdout)
+
+
+def decision_record(snapshot, result):
+    targets = result.get("targets") or (
+        [result["target"]] if result.get("target") else [])
+    brief_targets = [
+        {k: t.get(k) for k in TARGET_KEYS} for t in targets]
+    return {
+        "version": 1,
+        "snapshot": os.path.basename(snapshot),
+        "decision": result.get("decision"),
+        "reason": result.get("reason"),
+        "component": result.get("component"),
+        "mention_kind": result.get("mention_kind"),
+        "stage_hours": result.get("stage_hours"),
+        "target": brief_targets[0] if brief_targets else None,
+        # Simultaneous-reply expansion room: one entry per
+        # target (limits.recent_max_simultaneous_replies,
+        # default 1; periodic/response always single).
+        "targets": brief_targets,
+        "transfer_required": bool(result.get("transfer_required")),
+        "suppress_forward_fallback": bool(
+            result.get("suppress_forward_fallback")),
+        "cap_counts": result.get("cap_counts"),
+        "recent": result.get("recent"),
+    }
+
+
+def write_decision(path, decision):
+    text = json.dumps(decision, ensure_ascii=False, indent=2,
+                      sort_keys=True) + "\n"
+    existing = None
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            existing = fh.read()
+    if existing != text:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+        print(f"{os.path.basename(os.path.dirname(path))}"
+              "/decision.json updated")
+    else:
+        print(f"{os.path.basename(os.path.dirname(path))}"
+              "/decision.json unchanged")
+    print(json.dumps(decision, ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--snapshot", required=True)
@@ -37,58 +106,18 @@ def main():
         REPO, "responder", "state", "ledger.json"))
     parser.add_argument("--config", default=os.path.join(
         REPO, "responder", "config.json"))
-    parser.add_argument("--recent-log", default=os.path.join(
-        REPO, "responder", "recent", "metadata_log.json"))
     parser.add_argument("--output", default=os.path.join(
         REPO, "responder", "recent", "decision.json"))
+    parser.add_argument("--periodic-output", default=os.path.join(
+        REPO, "responder", "periodic", "decision.json"))
     args = parser.parse_args()
 
-    proc = subprocess.run(
-        [sys.executable, SELECT,
-         "--snapshot", args.snapshot,
-         "--ledger", args.ledger,
-         "--config", args.config,
-         "--recent-log", args.recent_log,
-         "--selection-mode", "recent",
-         "--brief"],
-        capture_output=True, text=True)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr)
-        return proc.returncode or 1
-    result = json.loads(proc.stdout)
-    target = result.get("target") or {}
-    decision = {
-        "version": 1,
-        "snapshot": os.path.basename(args.snapshot),
-        "decision": result.get("decision"),
-        "reason": result.get("reason"),
-        "component": result.get("component"),
-        "mention_kind": result.get("mention_kind"),
-        "stage_hours": result.get("stage_hours"),
-        "target": ({k: target.get(k) for k in TARGET_KEYS}
-                   if target else None),
-        "transfer_required": bool(result.get("transfer_required")),
-        "suppress_forward_fallback": bool(
-            result.get("suppress_forward_fallback")),
-        "cap_counts": result.get("cap_counts"),
-        "recent_diff": result.get("recent_diff"),
-    }
-    text = json.dumps(decision, ensure_ascii=False, indent=2,
-                      sort_keys=True) + "\n"
-    existing = None
-    if os.path.exists(args.output):
-        with open(args.output, encoding="utf-8") as fh:
-            existing = fh.read()
-    if existing != text:
-        os.makedirs(os.path.dirname(args.output), exist_ok=True)
-        tmp = args.output + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, args.output)
-        print("decision.json updated")
-    else:
-        print("decision.json unchanged")
-    print(json.dumps(decision, ensure_ascii=False))
+    for mode, output in (("recent", args.output),
+                         ("periodic", args.periodic_output)):
+        result = run_selection(
+            args.snapshot, args.ledger, args.config, mode)
+        write_decision(
+            output, decision_record(args.snapshot, result))
     return 0
 
 

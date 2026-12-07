@@ -61,41 +61,40 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     the bot's posts is a new message id, so it stays eligible (chains
     are allowed)
   * recent / periodic split (1.3 series, spec 2026-12-06 09:13
-    JST, あ〜る): response-module triggers are first. Next, the
-    recent component searches only the eight configured channels
-    (1.31) for candidate metadata from the last hour (1.32), after
-    human extraction (1.1) and role extraction (1.2). That
-    metadata (never message text) is saved in
-    responder/recent/metadata_log.json (1.33), retained as past
-    log, and compared with the past three hours (1.34): an id
-    absent from the reference window is truly new, while an edit
-    keeps the same id and is not new. Response triggers are not
-    saved into this seen baseline. Truly-new random candidates
-    form the recent pool. If there are none, or the recent cap is
+    JST; extraction redesigned 2026-12-07 21:54 JST, あ〜る):
+    response-module triggers are first. Next, the recent
+    component pools every random candidate in the eight
+    configured channels (1.31) whose age is under
+    limits.recent_window_hours (default 3h) and that the ledger
+    (1.3) does not mark replied/failed. The old 1h-vs-3h
+    truly-new diff against a saved metadata log is ABOLISHED:
+    the ledger alone decides who was already answered, so an
+    unchosen or judgment-rejected candidate stays in the recent
+    pool until it ages past the window, then resurfaces through
+    the periodic bands. One decision picks
+    limits.recent_max_simultaneous_replies targets (default 1,
+    configurable for future expansion), uniformly at random
+    from the pool. If the pool is empty, or the recent cap is
     full, selection falls back to the periodic component.
   * periodic age bands (corrected spec 2026-12-07 02:16 JST,
-    あ〜る; supersedes the flat oldest-first queue briefly adopted
-    at 02:12 the same night and, before it, the staged lookback of
-    2026-12-05/06): periodic candidates are grouped by AGE into
-    bands whose edges are limits.periodic_band_edges_hours
-    (default [4, 6, 12, 24, 72, 168] hours -- the abolished staged
-    lookback's steps [3, 6, 12, 24, 72, 168] re-read with the
-    start moved to 4h and the direction flipped to age, i.e.
-    toward older posts). The bands are ages [4,6), [6,12),
-    [12,24), [24,72) and [72,168]. The YOUNGEST band containing
-    at least one candidate is the only periodic pool; selection
-    expands one band older only when every younger band is
-    empty. Within the chosen band the OLDEST candidate is picked
-    first (timestamp, then message id). Candidates younger than
-    the first edge (4h) are not yet periodic-eligible, and
-    nothing older than the last edge (168h = 7 days) is
-    eligible. The decision's stage_hours reports the chosen
-    band's upper edge. Truly-new recent candidates are not also
-    periodic candidates in the same judge phase; once seen, a
-    rejected or unchosen recent candidate can resurface through
-    the periodic pool later. The old stage boundaries also
+    あ〜る; first edge moved 4h -> 3h on 2026-12-07 21:54 JST so
+    the bands start exactly where the recent window ends):
+    periodic candidates are grouped by AGE into bands whose
+    edges are limits.periodic_band_edges_hours (default
+    [3, 6, 12, 24, 72, 168] hours). The bands are ages [3,6),
+    [6,12), [12,24), [24,72) and [72,168]. The YOUNGEST band
+    containing at least one candidate is the only periodic pool;
+    selection expands one band older only when every younger
+    band is empty. Within the chosen band the OLDEST candidate
+    is picked first (timestamp, then message id). Candidates
+    younger than the first edge (3h) belong to the recent
+    component, and nothing older than the last edge (168h =
+    7 days) is eligible. The decision's stage_hours reports the
+    chosen band's upper edge. The old stage boundaries also
     survive as the stage_hours reporting value for mentions /
-    the snapshot index.
+    the snapshot index. Periodic selection runs on the same
+    base as recent (VM hook poll 3min -> public workflow fetch
+    + decision -> VM worker wake; 2026-12-07 21:54 JST).
   * hourly caps (recent/periodic split 2026-12-06 09:13 JST;
     raised 2026-12-07 02:12 JST, あ〜る):
     recent 30/hour, periodic 10/hour, combined 40/hour. Caps apply
@@ -301,20 +300,28 @@ DEFAULT_LIMITS = {
     # 2026-12-06 09:13 JST; caps raised 2026-12-07 02:12 JST,
     # あ〜る: recent 30/hour, periodic 10/hour, combined 40/hour;
     # cooldown remains abolished).
-    "recent_search_hours": 1,
-    "recent_reference_hours": 3,
+    # Recent window (redesign 2026-12-07 21:54 JST, あ〜る): the
+    # 1h-vs-3h diff is abolished; unreplied (ledger-checked)
+    # candidates younger than this are the recent pool. The
+    # value matches the periodic bands' first edge.
+    "recent_window_hours": 3,
+    # Simultaneous recent replies per decision (default 1;
+    # configurable so the count can grow later without a
+    # redesign -- decision targets/contexts are lists).
+    "recent_max_simultaneous_replies": 1,
     "recent_max_posts_per_hour": 30,
     "periodic_max_posts_per_hour": 10,
     "combined_max_posts_per_hour": 40,
     "cooldown_minutes": 0,
     # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
-    # あ〜る): band edges in hours of age. The youngest band with
-    # a candidate is the pool (expanding one band older at a
+    # あ〜る; first edge 4h -> 3h on 2026-12-07 21:54 JST):
+    # band edges in hours of age. The youngest band with a
+    # candidate is the pool (expanding one band older at a
     # time); within the band the oldest candidate is picked
     # first. periodic_min_age_hours is the first edge, kept as a
     # fallback for deriving the edges when the list is absent.
-    "periodic_min_age_hours": 4,
-    "periodic_band_edges_hours": [4, 6, 12, 24, 72, 168],
+    "periodic_min_age_hours": 3,
+    "periodic_band_edges_hours": [3, 6, 12, 24, 72, 168],
     # Random gate probability. Set to 1.0 (always passes) on
     # 2026-12-06 00:06 JST at あ〜る's direction: he does not want
     # extra randomness; frequency is controlled by the cooldown and
@@ -332,9 +339,9 @@ DEFAULT_LIMITS = {
 
 # Stage boundaries (hours). The staged lookback is abolished,
 # but these steps are re-read as the periodic AGE BAND edges
-# (corrected spec 2026-12-07 02:16 JST, あ〜る): the start moves
-# from 3h to 4h and the direction flips to age, giving the
-# default band edges [4, 6, 12, 24, 72, 168] (see
+# (corrected spec 2026-12-07 02:16 JST, あ〜る; first edge back
+# to 3h on 2026-12-07 21:54 JST, matching the recent window):
+# the default band edges are [3, 6, 12, 24, 72, 168] (see
 # periodic_band_edges()). They also remain (a) the candidate
 # eligibility bound -- nothing older than the largest boundary
 # (168h = 7 days) is ever a candidate -- and (b) the stage_hours
@@ -591,30 +598,23 @@ def _has_required_role(msg, required_role_id):
     return components.has_required_role(msg, required_role_id)
 
 
-def default_recent_log_path():
-    """Repo path of the 1.33 recent-metadata log."""
-    repo = os.environ.get(
-        "RESPONDER_REPO",
-        os.path.expanduser("~/workspace/vrc-news-discord"))
-    return os.path.join(repo, "responder", "recent",
-                        "metadata_log.json")
-
-
 def snapshot_identity(snapshot):
     """Stable identity for one judge phase's snapshot."""
     return str(snapshot.get("fetched_at")
                or snapshot.get("snapshot_id") or "")
 
 
-def recent_metadata_entries(snapshot, config, limits, now):
-    """1.31/1.32 + 1.1/1.2: recent candidate metadata, no text.
+def recent_metadata_entries(snapshot, config, limits, now,
+                            ledger=None):
+    """1.31/1.32 + 1.1/1.2/1.3: recent candidate metadata.
 
     Only the eight configured channels (threads inherit their
-    parent), only the last recent_search_hours, only human
-    role-holders, and never response-module triggers. Ledger and
-    consecutive-reply state deliberately do not filter this
-    baseline: a candidate blocked or rejected as recent is seen
-    as recent and may later resurface as periodic.
+    parent), only the last recent_window_hours (default 3h),
+    only human role-holders, never response-module triggers,
+    and -- since the 2026-12-07 21:54 JST redesign abolished
+    the 1h-vs-3h diff -- only messages the ledger does not mark
+    replied/failed (pass ``ledger``; without one, no ledger
+    filtering is applied). No message text is included.
     """
     target_channels = {str(c["id"]) for c in config.get("channels", [])}
     snapshot_by_id = {
@@ -626,9 +626,10 @@ def recent_metadata_entries(snapshot, config, limits, now):
     required_role_id = str(
         (config.get("required_role") or {}).get("id") or "")
     try:
-        search_hours = float(limits.get("recent_search_hours", 1))
+        search_hours = float(limits.get("recent_window_hours", 3))
     except (TypeError, ValueError):
-        search_hours = 1
+        search_hours = 3
+    ledger_excluded = components.ledger_excluded_ids(ledger or {})
     search_start = now - timedelta(hours=search_hours)
     entries = []
     for msg in snapshot.get("messages", []):
@@ -636,7 +637,9 @@ def recent_metadata_entries(snapshot, config, limits, now):
             ts = parse_ts(msg["timestamp"])
         except (KeyError, ValueError):
             continue
-        if ts < search_start or ts > now:
+        if ts <= search_start or ts > now:
+            continue
+        if str(msg.get("id")) in ledger_excluded:
             continue
         home_id = _home_channel_id(msg)
         if home_id not in target_channels:
@@ -651,7 +654,7 @@ def recent_metadata_entries(snapshot, config, limits, now):
             continue
         if not (msg.get("content") or "").strip() \
                 and not has_image_attachment(msg):
-            # Text-less posts stay out of the recent baseline,
+            # Text-less posts stay out of the recent pool,
             # except image posts (spec 2026-12-06 23:49 JST):
             # the woken judge views the image before reacting.
             continue
@@ -673,51 +676,6 @@ def recent_metadata_entries(snapshot, config, limits, now):
         })
     entries.sort(key=lambda e: (e.get("timestamp") or "", e["id"]))
     return entries
-
-
-def load_recent_log(path):
-    """Load the 1.33 log. A corrupt log is a hard error: silently
-    resetting it would re-detect the whole last hour as new."""
-    if not path or not os.path.exists(path):
-        return {"version": 1, "entries": []}
-    data = load_json(path)
-    if not isinstance(data, dict) or not isinstance(
-            data.get("entries"), list):
-        raise ValueError(f"invalid recent metadata log: {path}")
-    return data
-
-
-def recent_reference_ids(log, limits, now, snapshot_id=None):
-    """1.54 reference set (components.recent_reference_ids)."""
-    return components.recent_reference_ids(
-        log, limits, now, snapshot_id=snapshot_id)
-
-
-def truly_new_recent_ids(entries, reference_ids):
-    """1.54 comparison (components.truly_new_recent_ids)."""
-    return components.truly_new_recent_ids(entries, reference_ids)
-
-
-def update_recent_log(path, entries, now, snapshot_id):
-    """Persist searched metadata once per judge phase.
-
-    The merge itself is the pure 1.521 component
-    (components.updated_recent_log); this function is only the
-    file adapter.  Existing ids keep their first-seen record and
-    entries are never deleted.
-    """
-    log = load_recent_log(path)
-    new_log, changed = components.updated_recent_log(
-        log, entries, now, snapshot_id)
-    if not changed and os.path.exists(path):
-        return False
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp_path = f"{path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(new_log, fh, ensure_ascii=False, indent=2)
-        fh.write(chr(10))
-    os.replace(tmp_path, path)
-    return True
 
 
 def collect_candidates(snapshot, ledger, config, limits, now,
@@ -899,9 +857,9 @@ def _stage_of(ts, stages, now):
 def periodic_band_edges(limits):
     """Age-band edges (hours) for periodic selection.
 
-    Corrected spec 2026-12-07 02:16 JST (あ〜る): the abolished
-    staged lookback's steps [3, 6, 12, 24, 72, 168] re-read with
-    the start moved to 4h and the direction flipped to age.
+    Corrected spec 2026-12-07 02:16 JST (あ〜る), first edge
+    4h -> 3h on 2026-12-07 21:54 JST: the abolished staged
+    lookback's steps [3, 6, 12, 24, 72, 168] re-read by age.
     responder/config.json may override the list via
     limits.periodic_band_edges_hours; when the list is absent the
     edges are derived from limits.periodic_min_age_hours (the
@@ -909,7 +867,7 @@ def periodic_band_edges(limits):
     """
     edges = limits.get("periodic_band_edges_hours")
     if not edges:
-        min_age = limits.get("periodic_min_age_hours", 4)
+        min_age = limits.get("periodic_min_age_hours", 3)
         edges = [min_age] + [
             h for h in STAGE_BOUNDARIES_HOURS if h > min_age]
     return sorted(edges)
@@ -939,12 +897,21 @@ def annotate_forward_target(target, config):
 
 
 def decide(snapshot, ledger, config, now, rng, probability,
-           excluded_ids=None, recent_new_ids=None,
-           recent_entries=None, selection_mode="all"):
+           excluded_ids=None, selection_mode="all"):
     limits = dict(DEFAULT_LIMITS)
     limits.update(config.get("limits", {}))
     if probability is not None:
         limits["random_probability"] = probability
+    try:
+        recent_window = float(limits.get("recent_window_hours", 3))
+    except (TypeError, ValueError):
+        recent_window = 3
+    try:
+        max_simultaneous = int(
+            limits.get("recent_max_simultaneous_replies", 1))
+    except (TypeError, ValueError):
+        max_simultaneous = 1
+    max_simultaneous = max(1, max_simultaneous)
 
     cap_counts = cap_accounting.random_posts_last_hour_by_component(
         ledger, now)
@@ -955,38 +922,48 @@ def decide(snapshot, ledger, config, now, rng, probability,
         and last_random_time >= now - timedelta(
             minutes=limits["cooldown_minutes"])
     )
+    # 1.3 ledger reference happens inside collect_candidates:
+    # replied/failed ids never reach either pool (the abolished
+    # 1h-vs-3h diff is replaced by this ledger check alone).
     candidates, kinds, snapshot_by_id, stages, _channel_states = \
         collect_candidates(snapshot, ledger, config, limits, now,
                            excluded_ids=excluded_ids)
-    new_ids = {str(x) for x in (recent_new_ids or [])}
-    searched_ids = {
-        str(e["id"]) for e in (recent_entries or [])}
-    recent_diff = {
-        "searched": len(searched_ids),
-        "new": len(searched_ids & new_ids) if recent_entries is not None
-               else len(new_ids),
-        "seen": len(searched_ids - new_ids)
-                if recent_entries is not None else 0,
-        "search_hours": limits.get("recent_search_hours", 1),
-        "reference_hours": limits.get("recent_reference_hours", 3),
+    random_candidates = [
+        (ts, msg) for ts, msg in candidates
+        if str(msg.get("id")) not in kinds
+    ]
+    pool = ([] if selection_mode == "periodic" else
+            components.recent_pool(
+                random_candidates, recent_window, now))
+    recent_stats = {
+        "pool": len(pool),
+        "window_hours": recent_window,
+        "max_simultaneous_replies": max_simultaneous,
     }
 
     def result(decision, reason, component=None, stage_hours=None,
-               target=None, context=None, mention_kind_value=None,
+               target=None, context=None, targets=None,
+               contexts=None, mention_kind_value=None,
                transfer_required=False,
                suppress_forward_fallback=False):
+        if targets is None:
+            targets = [target] if target else []
+        if contexts is None:
+            contexts = [context] if context else []
         return {
             "decision": decision,
             "reason": reason,
             "component": component,
             "mention_kind": mention_kind_value,
             "stage_hours": stage_hours,
-            "target": target,
-            "context": context,
+            "target": targets[0] if targets else None,
+            "targets": targets,
+            "context": contexts[0] if contexts else None,
+            "contexts": contexts,
             "transfer_required": transfer_required,
             "suppress_forward_fallback": suppress_forward_fallback,
             "cap_counts": cap_counts,
-            "recent_diff": recent_diff,
+            "recent": recent_stats,
         }
 
     if not candidates:
@@ -1022,10 +999,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
             suppress_forward_fallback=(
                 kind == "reply_to_webhook" and content_less))
 
-    random_candidates = [
-        (ts, msg) for ts, msg in candidates
-        if str(msg.get("id")) not in kinds
-    ]
     if not random_candidates:
         return result("none", "no_candidates")
     if cooldown_active:
@@ -1033,52 +1006,49 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if cap_counts["total"] >= limits["combined_max_posts_per_hour"]:
         return result("none", "hourly_cap")
 
-    effective_new_ids = (
-        set() if selection_mode == "periodic" else new_ids)
-    recent_pool = [
-        msg for _ts, msg in random_candidates
-        if str(msg.get("id")) in effective_new_ids
-    ]
-    if recent_pool and cap_counts["recent"] < limits[
+    if pool and cap_counts["recent"] < limits[
             "recent_max_posts_per_hour"]:
-        passed, chosen_recent = components.random_gate_choice(
-            rng, recent_pool, limits["random_probability"])
+        # Simultaneous count is configurable (default 1) and is
+        # also bounded by the remaining hourly caps.
+        count = min(
+            max_simultaneous,
+            limits["recent_max_posts_per_hour"] - cap_counts["recent"],
+            limits["combined_max_posts_per_hour"]
+            - cap_counts["total"])
+        passed, chosen_list = components.random_gate_choices(
+            rng, pool, limits["random_probability"], count)
         if not passed:
             return result("none", "random_gate", component="recent",
-                          stage_hours=limits.get(
-                              "recent_search_hours", 1))
-        target, ctx = with_context(snapshot_by_id, chosen_recent)
-        annotate_forward_target(target, config)
-        target["component"] = "recent"
+                          stage_hours=recent_window)
+        targets, contexts = [], []
+        for chosen_recent in chosen_list:
+            target, ctx = with_context(snapshot_by_id, chosen_recent)
+            annotate_forward_target(target, config)
+            target["component"] = "recent"
+            targets.append(target)
+            contexts.append(ctx)
         return result(
             "reply", "random", component="recent",
-            stage_hours=limits.get("recent_search_hours", 1),
-            target=target, context=ctx)
+            stage_hours=recent_window,
+            targets=targets, contexts=contexts)
 
     if selection_mode == "recent":
-        if recent_pool:
+        if pool:
             return result("none", "hourly_cap", component="recent",
-                          stage_hours=limits.get(
-                              "recent_search_hours", 1))
+                          stage_hours=recent_window)
         return result("none", "no_recent_candidates",
                       component="recent",
-                      stage_hours=limits.get("recent_search_hours", 1))
+                      stage_hours=recent_window)
 
-    # Periodic fallback: truly-new recent candidates are excluded
-    # here so a full recent cap cannot be bypassed by relabelling
-    # the same candidate as periodic in this judge phase.
-    periodic_candidates = [
-        (ts, msg) for ts, msg in random_candidates
-        if selection_mode == "periodic"
-        or str(msg.get("id")) not in effective_new_ids
-    ]
     # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
-    # あ〜る): start from the youngest band (ages from
-    # periodic_band_edges_hours[0], default 4h); only when every
-    # younger band is empty does selection expand one band older.
-    # Within the chosen band the OLDEST candidate is picked.
+    # あ〜る; first edge 3h since 2026-12-07 21:54 JST): start
+    # from the youngest band; only when every younger band is
+    # empty does selection expand one band older. Within the
+    # chosen band the OLDEST candidate is picked. The recent
+    # pool (age < window) and the bands (age >= first edge) are
+    # disjoint, so no relabelling guard is needed.
     banded = periodic_band_pool(
-        periodic_candidates, periodic_band_edges(limits), now)
+        random_candidates, periodic_band_edges(limits), now)
     if banded:
         band_ceiling, queue = banded
         if cap_counts["periodic"] >= limits[
@@ -1098,10 +1068,9 @@ def decide(snapshot, ledger, config, now, rng, probability,
             "reply", "random", component="periodic",
             stage_hours=band_ceiling, target=target, context=ctx)
 
-    if recent_pool:
+    if pool:
         return result("none", "hourly_cap", component="recent",
-                      stage_hours=limits.get(
-                          "recent_search_hours", 1))
+                      stage_hours=recent_window)
     return result("none", "no_candidates")
 
 
@@ -1128,22 +1097,33 @@ def brief_result(result):
     Used with --brief in the two-stage reading flow (spec
     2026-12-06 04:24): the agent learns WHICH message was chosen
     (metadata only) and then reads its full text via
-    snapshot_scan.py's detail mode.
+    snapshot_scan.py's detail mode. The targets/contexts lists
+    (simultaneous-reply expansion room) are stripped the same
+    way, element by element.
     """
     out = dict(result)
-    target = out.get("target")
-    if target:
-        out["target"] = components.metadata_projection(
-            target, keys=BRIEF_TARGET_KEYS)
-    ctx = out.get("context")
-    if ctx:
+
+    def brief_target(target):
+        return components.metadata_projection(
+            target, keys=BRIEF_TARGET_KEYS) if target else None
+
+    def brief_context(ctx):
+        if not ctx:
+            return None
         ref = ctx.get("referenced_message")
-        out["context"] = {
+        return {
             "referenced_message_id": (
                 str(ref.get("id")) if ref
                 else ctx.get("referenced_message_id")),
             "resolved": bool(ref),
         }
+
+    out["target"] = brief_target(out.get("target"))
+    out["targets"] = [brief_target(t)
+                      for t in out.get("targets") or []]
+    out["context"] = brief_context(out.get("context"))
+    out["contexts"] = [brief_context(c)
+                       for c in out.get("contexts") or []]
     return out
 
 
@@ -1158,19 +1138,12 @@ def main():
     parser.add_argument(
         "--selection-mode", choices=("all", "recent", "periodic"),
         default="all",
-        help="recent = response triggers + truly-new recent only; "
-             "periodic = periodic age bands only (youngest "
+        help="recent = response triggers + recent window pool "
+             "only; periodic = periodic age bands only (youngest "
              "non-empty age band from periodic_band_edges_hours, "
-             "oldest first within the band; no response/recent, "
-             "and the recent metadata log is not touched)")
+             "oldest first within the band; no response/recent)")
     parser.add_argument("--brief", action="store_true",
                         help="metadata-only output (no message text)")
-    parser.add_argument(
-        "--recent-log", default=default_recent_log_path(),
-        help="1.33 recent metadata log path")
-    parser.add_argument(
-        "--no-recent-log-update", action="store_true",
-        help="do not persist searched recent metadata (tests)")
     parser.add_argument(
         "--exclude-ids", default="",
         help="comma-separated candidate ids rejected earlier in "
@@ -1198,29 +1171,11 @@ def main():
     rng = random.Random(args.seed)
     excluded_ids = [x.strip() for x in args.exclude_ids.split(",")
                     if x.strip()]
-    limits = dict(DEFAULT_LIMITS)
-    limits.update(config.get("limits", {}))
-    snapshot_id = snapshot_identity(snapshot)
-    if args.selection_mode == "periodic":
-        recent_entries = []
-        new_ids = []
-    else:
-        recent_entries = recent_metadata_entries(
-            snapshot, config, limits, now)
-        recent_log = load_recent_log(args.recent_log)
-        reference_ids = recent_reference_ids(
-            recent_log, limits, now, snapshot_id=snapshot_id)
-        new_ids = truly_new_recent_ids(recent_entries, reference_ids)
     result = decide(
         snapshot, ledger, config, now, rng, args.random_probability,
-        excluded_ids=excluded_ids, recent_new_ids=new_ids,
-        recent_entries=recent_entries,
+        excluded_ids=excluded_ids,
         selection_mode=args.selection_mode
     )
-    if (not args.no_recent_log_update
-            and args.selection_mode != "periodic"):
-        update_recent_log(
-            args.recent_log, recent_entries, now, snapshot_id)
     if args.brief:
         result = brief_result(result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
