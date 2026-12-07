@@ -6,7 +6,7 @@
         "vrceve event list: JS-rendered, collector coverage is partial"
     ],
     "ledger_retention_days": 45,
-    "max_candidates": 120,
+    "max_candidates": 80,
     "pending_window_hours": 6,
     "sources": [
         {
@@ -29,7 +29,7 @@
                 "official"
             ],
             "id": "official_ask",
-            "label": "VRChat Ask\u30d5\u30a9\u30fc\u30e9\u30e0",
+            "label": "VRChat Askフォーラム",
             "max_age_days": 21,
             "max_items": 20,
             "name": "VRChat Ask official category",
@@ -43,7 +43,7 @@
                 "official"
             ],
             "id": "official_steam",
-            "label": "Steam\u30cb\u30e5\u30fc\u30b9\u30cf\u30d6",
+            "label": "Steamニュースハブ",
             "max_age_days": 21,
             "max_items": 20,
             "name": "Steam News for VRChat",
@@ -74,7 +74,7 @@
                 "trend"
             ],
             "id": "prtimes_vrchat_page",
-            "label": "PR TIMES\uff08VRCHAT\uff09",
+            "label": "PR TIMES（VRCHAT）",
             "link_regex": "/main/html/rd/p/",
             "max_age_days": 7,
             "max_items": 25,
@@ -93,15 +93,15 @@
             "id": "prtimes_metaverse_page",
             "include_any": [
                 "vrchat",
-                "\u30e1\u30bf\u30d0\u30fc\u30b9",
+                "メタバース",
                 "xr",
                 "vr",
                 "ar",
                 "mr",
-                "\u30a2\u30d0\u30bf\u30fc",
+                "アバター",
                 "avatar"
             ],
-            "label": "PR TIMES\uff08\u30e1\u30bf\u30d0\u30fc\u30b9\uff09",
+            "label": "PR TIMES（メタバース）",
             "link_regex": "/main/html/rd/p/",
             "max_age_days": 7,
             "max_items": 25,
@@ -119,12 +119,12 @@
             "id": "prtimes_all_rdf",
             "include_any": [
                 "vrchat",
-                "\u30e1\u30bf\u30d0\u30fc\u30b9",
+                "メタバース",
                 "xr",
                 "vr",
                 "ar",
                 "mr",
-                "\u30a2\u30d0\u30bf\u30fc",
+                "アバター",
                 "avatar"
             ],
             "label": "PR TIMES",
@@ -144,11 +144,11 @@
             "id": "mogulive",
             "include_any": [
                 "vrchat",
-                "\u30e1\u30bf\u30d0\u30fc\u30b9",
+                "メタバース",
                 "xr",
                 "vr",
                 "quest",
-                "\u30a2\u30d0\u30bf\u30fc",
+                "アバター",
                 "avatar"
             ],
             "label": "MoguLive",
@@ -166,14 +166,14 @@
             "id": "mogulive_live",
             "include_any": [
                 "vrchat",
-                "\u30e1\u30bf\u30d0\u30fc\u30b9",
+                "メタバース",
                 "xr",
                 "vr",
                 "quest",
-                "\u30a2\u30d0\u30bf\u30fc",
+                "アバター",
                 "avatar"
             ],
-            "label": "MoguLive\u30e9\u30a4\u30d6",
+            "label": "MoguLiveライブ",
             "max_age_days": 7,
             "max_items": 20,
             "name": "MoguLive live feed",
@@ -190,11 +190,11 @@
             "id": "panora",
             "include_any": [
                 "vrchat",
-                "\u30e1\u30bf\u30d0\u30fc\u30b9",
+                "メタバース",
                 "xr",
                 "vr",
                 "quest",
-                "\u30a2\u30d0\u30bf\u30fc",
+                "アバター",
                 "avatar"
             ],
             "label": "PANORA",
@@ -299,13 +299,13 @@
             "id": "metacul",
             "include_any": [
                 "vrchat",
-                "\u30e1\u30bf\u30d0\u30fc\u30b9",
+                "メタバース",
                 "xr",
                 "vr",
-                "\u30a2\u30d0\u30bf\u30fc",
+                "アバター",
                 "avatar"
             ],
-            "label": "\u30e1\u30bf\u30ab\u30eb\u6700\u524d\u7dda",
+            "label": "メタカル最前線",
             "max_age_days": 7,
             "max_items": 20,
             "name": "Metacul Frontier feed",
@@ -320,13 +320,13 @@
             "id": "vrnavi",
             "include_any": [
                 "vrchat",
-                "\u30e1\u30bf\u30d0\u30fc\u30b9",
+                "メタバース",
                 "xr",
                 "vr",
-                "\u30a2\u30d0\u30bf\u30fc",
+                "アバター",
                 "avatar"
             ],
-            "label": "VR\u30ca\u30d3",
+            "label": "VRナビ",
             "max_age_days": 7,
             "max_items": 20,
             "name": "VR Navi feed",
@@ -339,7 +339,7 @@
                 "trend"
             ],
             "id": "denfami_vrchat",
-            "label": "\u96fb\u30d5\u30a1\u30df\u30cb\u30b3\u30b2\u30fc\u30de\u30fc",
+            "label": "電ファミニコゲーマー",
             "max_age_days": 14,
             "max_items": 20,
             "name": "Denfaminico Gamer VRChat tag feed",
@@ -394,8 +394,8 @@
             "name": "PLANET group feed",
             "priority": 18,
             "type": "html_links",
-            "url": "https://planetvrchat.net/group/",
-            "link_regex": "planetvrchat\\.net/archives/\\d+",
+            "url": "https://planetvrchat.net/event/",
+            "link_regex": "planetvrchat\\.net/(?:event|group)/archives/\\d+",
             "allow_undated": true
         },
         {
@@ -436,7 +436,7 @@
             ],
             "coverage": "partial_js_rendered",
             "id": "vrceve_events",
-            "label": "VRChat\u30a4\u30d9\u30f3\u30c8\u30ab\u30ec\u30f3\u30c0\u30fc",
+            "label": "VRChatイベントカレンダー",
             "link_regex": "vrceve\\.com/(events?|event)/",
             "max_age_days": 45,
             "max_items": 30,
@@ -462,5 +462,6 @@
             "url": "https://vrc-sale.com/ja/sales/yesterday"
         }
     ],
-    "version": 1
+    "version": 1,
+    "pending_per_category": 12
 }

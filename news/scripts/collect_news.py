@@ -922,7 +922,18 @@ def collect(
         ),
         reverse=True,
     )
-    pending = pending[: int(config.get("max_candidates", 120))]
+    # Balance categories so one prolific source cannot crowd out the rest.
+    per_category = int(config.get("pending_per_category", 12))
+    category_counts: dict[str, int] = {}
+    selected = []
+    for row in pending:
+        categories = row.get("categories") or ["unknown"]
+        if all(category_counts.get(cat, 0) >= per_category for cat in categories):
+            continue
+        selected.append(row)
+        for cat in categories:
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+    pending = selected[: int(config.get("max_candidates", 80))]
 
     snapshot = {
         "schema_version": 1,
