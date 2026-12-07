@@ -267,6 +267,34 @@ def _load_cap_accounting():
 
 cap_accounting = _load_cap_accounting()
 
+
+def _load_components():
+    """Load the shared mechanical component layer.
+
+    components.py is the code-side boundary for MODULES.md's
+    component design (practical JSON/Python API, 2026-12-07).  It
+    sits beside this script in every checkout (private, public
+    shell, and the VM judge-side copy); failing to load it is a hard
+    error rather than a silent fallback to duplicated rules.
+    """
+    sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "components.py")
+    if os.path.exists(sibling):
+        path = sibling
+    else:
+        repo = os.environ.get(
+            "RESPONDER_REPO",
+            os.path.expanduser("~/workspace/vrc-news-discord"))
+        path = os.path.join(repo, "responder", "scripts",
+                            "components.py")
+    spec = importlib.util.spec_from_file_location("components", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+components = _load_components()
+
 DEFAULT_LIMITS = {
     # Fallbacks only; responder/config.json limits are the source
     # of truth and override these (recent/periodic split
@@ -316,7 +344,7 @@ STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
 
 
 def parse_ts(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return components.parse_ts(value)
 
 
 def load_json(path):
@@ -533,114 +561,34 @@ def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
 def _home_channel_id(msg):
     """The configured channel a message belongs to (parent for
     threads, the channel itself otherwise)."""
-    return str(msg.get("parent_id") if msg.get("is_thread")
-               else msg.get("channel_id") or "")
+    return components.home_channel_id(msg)
 
 
 def _channel_kind(msg, config_by_id):
-    """Classify an actual posting channel as "text" or "voice".
-
-    The configured kind of the home channel decides, with two
-    adjustments: a thread under a forum/container target (ラウンジ)
-    is a text channel judged per thread, and any other thread
-    inherits its parent's kind. Unknown channels default to text.
-    """
-    configured = config_by_id.get(_home_channel_id(msg)) or {}
-    kind = str(configured.get("kind") or "text")
-    if kind == "voice":
-        return "voice"
-    return "text"
+    """Classify an actual posting channel as "text" or "voice"."""
+    return components.channel_kind(msg, config_by_id)
 
 
 def consecutive_channel_states(snapshot, config, limits, now, bot_id,
                                ignore_message_ids=None):
-    """Trailing consecutive bot-post count per actual channel.
+    """11. consecutive-reply state per actual channel.
 
-    Returns {channel_id: state} where state carries metadata only
-    (no message text): channel/parent identity, channel_kind
-    ("text"|"voice"), reply_target, trailing_bunshin_posts, the
-    configured limit, and blocked (True only for a text channel
-    already ending with at least `limit` consecutive posts by
-    this bot). Voice channels are never blocked. Only messages
-    at or before `now` count; any non-bot message (human, other
-    bot, webhook) breaks the trailing run.
+    Delegates to components.consecutive_channel_states, the shared
+    mechanical component; see there for the exact contract.
     """
-    config_by_id = {
-        str(c.get("id")): c for c in config.get("channels", [])
-    }
-    try:
-        limit = int(limits.get("max_consecutive_text_replies", 2))
-    except (TypeError, ValueError):
-        limit = 2
-    ignore_ids = {str(x) for x in (ignore_message_ids or [])}
-    grouped = {}
-    for msg in snapshot.get("messages", []):
-        if str(msg.get("id")) in ignore_ids:
-            # A forwarded 日記！ reply landed in ざつだん！ is not
-            # counted in the consecutive trailing run (あ〜る
-            # 2026-12-07 03:30 JST); it neither extends nor breaks
-            # the run, so it is dropped from the sequence entirely.
-            continue
-        try:
-            ts = parse_ts(msg["timestamp"])
-        except (KeyError, ValueError):
-            continue
-        if ts > now:
-            continue
-        grouped.setdefault(str(msg.get("channel_id") or ""),
-                           []).append((ts, msg))
-
-    states = {}
-    for channel_id, pairs in grouped.items():
-        pairs.sort(key=lambda p: (p[0], str(p[1].get("id"))))
-        trailing = 0
-        for _ts, msg in reversed(pairs):
-            if bot_id and str(msg.get("author_id") or "") == bot_id:
-                trailing += 1
-            else:
-                break
-        latest = pairs[-1][1]
-        kind = _channel_kind(latest, config_by_id)
-        states[channel_id] = {
-            "channel_id": channel_id,
-            "channel_name": latest.get("channel_name") or "",
-            "is_thread": bool(latest.get("is_thread")),
-            "parent_id": (str(latest["parent_id"])
-                          if latest.get("parent_id") else None),
-            "parent_name": latest.get("parent_name"),
-            "channel_kind": kind,
-            "reply_target": _home_channel_id(latest) in config_by_id,
-            "trailing_bunshin_posts": trailing,
-            "limit": limit if limit > 0 else None,
-            "blocked": bool(
-                kind == "text" and limit > 0 and trailing >= limit),
-        }
-    return states
+    return components.consecutive_channel_states(
+        snapshot, config, limits, now, bot_id,
+        ignore_message_ids=ignore_message_ids)
 
 
 def _is_human_message(msg, bot_application_id):
-    """1.1 human extraction: only human-authored messages remain.
-
-    Bot posts, webhook posts, and the bunshin's own posts are never
-    candidates. This applies to random and response-module
-    candidates alike; a human reply *to* a webhook remains eligible
-    and is classified by mention_kind() below.
-    """
-    if msg.get("author_bot") or msg.get("webhook_id"):
-        return False
-    return str(msg.get("author_id")) != str(bot_application_id or "")
+    """1.21 human extraction (components.is_human_message)."""
+    return components.is_human_message(msg, bot_application_id)
 
 
 def _has_required_role(msg, required_role_id):
-    """1.2 role extraction for random candidates.
-
-    Missing author_roles is fail-closed. Response-module triggers
-    bypass this component entirely.
-    """
-    if not required_role_id:
-        return True
-    author_roles = {str(r) for r in (msg.get("author_roles") or [])}
-    return required_role_id in author_roles
+    """1.22 role extraction (components.has_required_role)."""
+    return components.has_required_role(msg, required_role_id)
 
 
 def default_recent_log_path():
@@ -740,73 +688,34 @@ def load_recent_log(path):
 
 
 def recent_reference_ids(log, limits, now, snapshot_id=None):
-    """1.34 reference set: ids saved from the past reference window.
-
-    Entries first recorded from the current snapshot are excluded,
-    so the judgment/rejection loop can call selection repeatedly
-    for one judge phase without the baseline moving under it.
-    """
-    try:
-        reference_hours = float(
-            limits.get("recent_reference_hours", 3))
-    except (TypeError, ValueError):
-        reference_hours = 3
-    cutoff = now - timedelta(hours=reference_hours)
-    ids = set()
-    for entry in (log or {}).get("entries", []):
-        if snapshot_id and str(
-                entry.get("first_seen_snapshot") or "") == snapshot_id:
-            continue
-        try:
-            ts = parse_ts(entry["timestamp"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if cutoff <= ts <= now:
-            ids.add(str(entry.get("id")))
-    return ids
+    """1.54 reference set (components.recent_reference_ids)."""
+    return components.recent_reference_ids(
+        log, limits, now, snapshot_id=snapshot_id)
 
 
 def truly_new_recent_ids(entries, reference_ids):
-    """1.34 comparison: searched ids absent from the reference set.
-    An edited message keeps its id, so it is never truly new."""
-    reference = {str(x) for x in (reference_ids or [])}
-    return {str(e["id"]) for e in entries
-            if str(e["id"]) not in reference}
+    """1.54 comparison (components.truly_new_recent_ids)."""
+    return components.truly_new_recent_ids(entries, reference_ids)
 
 
 def update_recent_log(path, entries, now, snapshot_id):
     """Persist searched metadata once per judge phase.
 
-    Existing ids keep their first-seen record; entries are never
-    deleted, so older entries remain the past log while only the
-    reference window is used for comparison.
+    The merge itself is the pure 1.521 component
+    (components.updated_recent_log); this function is only the
+    file adapter.  Existing ids keep their first-seen record and
+    entries are never deleted.
     """
     log = load_recent_log(path)
-    by_id = {str(e.get("id")): e for e in log.get("entries", [])}
-    changed = False
-    for entry in entries:
-        mid = str(entry["id"])
-        if mid in by_id:
-            continue
-        saved = dict(entry)
-        saved["first_seen_at"] = now.isoformat()
-        saved["first_seen_snapshot"] = snapshot_id or ""
-        by_id[mid] = saved
-        changed = True
+    new_log, changed = components.updated_recent_log(
+        log, entries, now, snapshot_id)
     if not changed and os.path.exists(path):
         return False
-    log = {
-        "version": 1,
-        "entries": sorted(
-            by_id.values(),
-            key=lambda e: (e.get("timestamp") or "",
-                           str(e.get("id")))),
-    }
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp_path = f"{path}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(log, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
+        json.dump(new_log, fh, ensure_ascii=False, indent=2)
+        fh.write(chr(10))
     os.replace(tmp_path, path)
     return True
 
@@ -861,16 +770,12 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         ignore_message_ids=forwarded_bot_ids)
     kinds = {}
 
-    replied = {str(x) for x in ledger.get("replied_message_ids", [])}
-    # Targets whose post failed permanently (post_reply.py records
-    # them) are excluded exactly like already-replied ones.
-    ledger_excluded = replied | {
-        str(x) for x in ledger.get("failed_message_ids", [])
-    }
-    # excluded_ids is the judgment/rejection loop's per-run
-    # exclusion set: rejected candidates are dropped only for this
-    # judge phase, never written to the ledger, and may resurface
-    # in a later poll.
+    # 1.3 ledger reference, including the judgment/rejection
+    # loop's per-run exclusion set (rejected candidates are dropped
+    # only for this judge phase, never written to the ledger, and
+    # may resurface in a later poll).
+    ledger_excluded = components.ledger_excluded_ids(
+        ledger, excluded_ids=excluded_ids)
     rejected_ids = {str(x) for x in (excluded_ids or [])}
     required_role_id = str(
         (config.get("required_role") or {}).get("id") or ""
@@ -907,7 +812,7 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         # 1.5 Ledger reference: replied/permanently failed targets
         # drop out. Per-run judgment rejections drop out here too,
         # without being written to the ledger.
-        if str(msg.get("id")) in ledger_excluded | rejected_ids:
+        if str(msg.get("id")) in ledger_excluded:
             continue
         try:
             ts = parse_ts(msg["timestamp"])
@@ -1011,36 +916,8 @@ def periodic_band_edges(limits):
 
 
 def periodic_band_pool(candidates, edges, now):
-    """Group periodic candidates into age bands and return the
-    youngest non-empty band as (band_upper_edge_hours, queue).
-
-    Bands are the age intervals [edges[i], edges[i+1]) plus the
-    final closed band [edges[-2], edges[-1]]. Candidates younger
-    than edges[0] or older than edges[-1] are ineligible. The
-    queue is oldest-first (timestamp, then message id), so the
-    band is worked through from its oldest post. Returns None
-    when no band holds a candidate.
-    """
-    if len(edges) < 2:
-        return None
-    by_band = {}
-    for ts, msg in candidates:
-        age_hours = (now - ts).total_seconds() / 3600.0
-        if age_hours < edges[0] or age_hours > edges[-1]:
-            continue
-        band = len(edges) - 2
-        for i in range(len(edges) - 1):
-            if edges[i] <= age_hours < edges[i + 1]:
-                band = i
-                break
-        by_band.setdefault(band, []).append((ts, msg))
-    if not by_band:
-        return None
-    band = min(by_band)
-    queue = sorted(
-        by_band[band],
-        key=lambda p: (p[0], str(p[1].get("id"))))
-    return edges[band + 1], queue
+    """Periodic age-band pool (components.periodic_band_pool)."""
+    return components.periodic_band_pool(candidates, edges, now)
 
 
 def annotate_forward_target(target, config):
@@ -1164,12 +1041,13 @@ def decide(snapshot, ledger, config, now, rng, probability,
     ]
     if recent_pool and cap_counts["recent"] < limits[
             "recent_max_posts_per_hour"]:
-        if rng.random() >= limits["random_probability"]:
+        passed, chosen_recent = components.random_gate_choice(
+            rng, recent_pool, limits["random_probability"])
+        if not passed:
             return result("none", "random_gate", component="recent",
                           stage_hours=limits.get(
                               "recent_search_hours", 1))
-        target, ctx = with_context(
-            snapshot_by_id, rng.choice(recent_pool))
+        target, ctx = with_context(snapshot_by_id, chosen_recent)
         annotate_forward_target(target, config)
         target["component"] = "recent"
         return result(
@@ -1208,7 +1086,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "hourly_cap",
                           component="periodic",
                           stage_hours=band_ceiling)
-        if rng.random() >= limits["random_probability"]:
+        if not components.random_gate(
+                rng, limits["random_probability"]):
             return result("none", "random_gate",
                           component="periodic",
                           stage_hours=band_ceiling)
@@ -1254,9 +1133,8 @@ def brief_result(result):
     out = dict(result)
     target = out.get("target")
     if target:
-        out["target"] = {
-            k: target[k] for k in BRIEF_TARGET_KEYS if k in target
-        }
+        out["target"] = components.metadata_projection(
+            target, keys=BRIEF_TARGET_KEYS)
     ctx = out.get("context")
     if ctx:
         ref = ctx.get("referenced_message")
