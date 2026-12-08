@@ -134,8 +134,7 @@ DEFAULT_FAILED_DIR = os.path.join(HERE, "..", "failed")
 PERMANENT_HTTP_CODES = (401, 403, 404)
 
 
-def parse_ts(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+parse_ts = cap_accounting.parse_ts
 
 
 def load_json(path, default):
