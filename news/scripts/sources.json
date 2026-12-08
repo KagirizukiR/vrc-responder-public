@@ -1,8 +1,8 @@
 {
     "coverage_gaps": [
-        "BOOTH direct search: not collected in phase 1; LLM direct browsing remains responsible",
-        "VRC Search autonomous world research: dynamic search terms remain LLM/browser work",
-        "X buzz: no free official API route in phase 1; search-engine/browser fallback remains",
+        "BOOTH direct search: no public API; search-page scraping not adopted (robots/terms unverified), LLM direct browsing remains responsible",
+        "VRC Search autonomous world research: dynamic terms handled by VM slot packet via public API (5 req/min limit)",
+        "X buzz: no free official API route; search-engine/browser fallback remains",
         "vrceve event list: JS-rendered, collector coverage is partial"
     ],
     "ledger_retention_days": 45,
@@ -463,5 +463,6 @@
         }
     ],
     "version": 1,
-    "pending_per_category": 12
+    "pending_per_category": 12,
+    "detail_max_candidates": 24
 }

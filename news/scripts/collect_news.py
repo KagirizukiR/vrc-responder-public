@@ -98,8 +98,15 @@ def parse_datetime(value: object) -> dt.datetime | None:
 
 def clean_text(value: object, limit: int | None = None) -> str:
     text = html.unescape(str(value or ""))
+    # A context slice can begin inside a tag, leaving fragments such as
+    # 'ss-release"> ... <a href="...">'. Drop those before tag removal.
+    head = text.split(">", 1)[0]
+    if ">" in text and "<" not in head and "=" in head and '"' in head:
+        text = text.split(">", 1)[1]
     text = re.sub(r"\[/?[a-zA-Z][^\]]*\]", " ", text)
     text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\b(?:class|href|src|id|style)=\"[^\"]*\"", " ", text)
+    text = re.sub(r"^[A-Za-z0-9_-]+[\"']>\s*", "", text)
     text = unicodedata.normalize("NFKC", text)
     text = re.sub(r"\s+", " ", text).strip()
     if limit and len(text) > limit:
@@ -651,6 +658,202 @@ def fetch_source(
 
 
 
+PRICE_RE = re.compile(
+    r"(?:¥|￥)\s?[\d,]+(?:\s*(?:→|->|〜|~|-)\s*(?:¥|￥)?\s?[\d,]+)?"
+    r"|[\d,]+\s*円(?:\s*(?:→|->|〜|~|-)\s*[\d,]+\s*円)?"
+    r"|\d{1,3}%\s*OFF",
+    re.I,
+)
+DATE_TEXT_RE = re.compile(
+    r"20\d{2}年\d{1,2}月\d{1,2}日(?:\s*\d{1,2}:\d{2})?"
+    r"|20\d{2}[/-]\d{1,2}[/-]\d{1,2}(?:\s*\d{1,2}:\d{2})?"
+    r"|\d{1,2}月\d{1,2}日(?:\s*\d{1,2}:\d{2})?(?:まで|から|〜|~)?"
+)
+
+
+def _meta_content(text: str, names: tuple[str, ...]) -> str:
+    for name in names:
+        pattern = (
+            r"<meta\b[^>]*(?:name|property)\s*=\s*[\"']"
+            + re.escape(name)
+            + r"[\"'][^>]*\bcontent\s*=\s*(?:\"([^\"]*)\"|'([^']*)')"
+        )
+        match = re.search(pattern, text, re.I | re.S)
+        if match:
+            return clean_text(match.group(1) or match.group(2) or "", 240)
+        pattern = (
+            r"<meta\b[^>]*\bcontent\s*=\s*(?:\"([^\"]*)\"|'([^']*)')"
+            r"[^>]*(?:name|property)\s*=\s*[\"']"
+            + re.escape(name)
+            + r"[\"']"
+        )
+        match = re.search(pattern, text, re.I | re.S)
+        if match:
+            return clean_text(match.group(1) or match.group(2) or "", 240)
+    return ""
+
+
+def _json_ld_facts(text: str) -> dict:
+    facts: dict[str, list[str]] = {"dates": [], "prices": []}
+    for match in re.finditer(
+        r"<script\b[^>]*type\s*=\s*[\"']application/ld\+json[\"'][^>]*>"
+        r"(.*?)</script>",
+        text, re.I | re.S,
+    ):
+        try:
+            data = json.loads(html.unescape(match.group(1)).strip())
+        except (ValueError, TypeError):
+            continue
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    lowered = str(key).lower()
+                    if lowered in {
+                        "datepublished", "datemodified", "startdate",
+                        "enddate", "validfrom", "validthrough",
+                    } and isinstance(value, (str, int, float)):
+                        parsed = parse_datetime(value)
+                        facts["dates"].append(iso(parsed) or str(value))
+                    elif lowered in {"price", "lowprice", "highprice"} and isinstance(
+                        value, (str, int, float)
+                    ):
+                        facts["prices"].append(str(value))
+                    else:
+                        stack.append(value)
+            elif isinstance(node, list):
+                stack.extend(node)
+    return facts
+
+
+def extract_detail_metadata(body: bytes, url: str) -> dict:
+    """Extract structured facts from a candidate detail page.
+
+    Mechanical only: meta description, JSON-LD dates/prices, and short
+    price/date-bearing sentences. No article body is stored.
+    """
+    text = body.decode("utf-8", "replace")
+    description = _meta_content(
+        text, ("description", "og:description", "twitter:description")
+    )
+    published = _meta_content(
+        text, ("article:published_time", "datePublished", "pubdate")
+    )
+    modified = _meta_content(
+        text, ("article:modified_time", "dateModified")
+    )
+    facts = _json_ld_facts(text)
+    visible = re.sub(
+        r"<(script|style|svg|nav|header|footer)\b.*?</\1>",
+        " ", text, flags=re.I | re.S,
+    )
+    visible = clean_text(visible)
+    prices = list(dict.fromkeys(
+        facts["prices"] + [m.group(0) for m in PRICE_RE.finditer(visible)]
+    ))[:6]
+    dates = list(dict.fromkeys(
+        ([iso(parse_datetime(published))] if published else [])
+        + ([iso(parse_datetime(modified))] if modified else [])
+        + facts["dates"]
+        + [m.group(0) for m in DATE_TEXT_RE.finditer(visible)]
+    ))
+    dates = [d for d in dates if d][:8]
+    snippets = []
+    for sentence in re.split(r"(?<=[。！？.!?])\s+", visible):
+        sentence = sentence.strip()
+        if not (12 <= len(sentence) <= 180):
+            continue
+        if PRICE_RE.search(sentence) or DATE_TEXT_RE.search(sentence):
+            if sentence not in snippets:
+                snippets.append(sentence)
+        if len(snippets) >= 3:
+            break
+    return {
+        "status": "ok",
+        "url": canonical_url(url),
+        "description": description,
+        "published_at": iso(parse_datetime(published)) if published else None,
+        "modified_at": iso(parse_datetime(modified)) if modified else None,
+        "dates": dates,
+        "prices": prices,
+        "snippets": snippets,
+    }
+
+
+def fetch_detail(candidate: dict, robots: RobotsCache) -> dict:
+    url = candidate.get("url") or ""
+    if not url or not robots.allowed(url):
+        return {"status": "robots_disallowed", "url": url}
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            "Accept-Language": "ja,en;q=0.8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            body = response.read(2 * 1024 * 1024 + 1)
+            if len(body) > 2 * 1024 * 1024:
+                return {"status": "too_large", "url": url}
+            detail = extract_detail_metadata(body, response.geturl())
+            detail["http_status"] = response.status
+            return detail
+    except urllib.error.HTTPError as error:
+        status = "rate_limited" if error.code == 429 else "http_error"
+        return {
+            "status": status, "url": url,
+            "http_status": error.code,
+            "error": f"HTTP {error.code} {error.reason}",
+        }
+    except Exception as error:  # detail failure is data, not process failure
+        return {
+            "status": "fetch_error", "url": url,
+            "error": f"{type(error).__name__}: {error}",
+        }
+
+
+def enrich_candidates(
+    candidates: list[dict],
+    config: dict,
+    robots: RobotsCache,
+    fetch_fn=None,
+) -> dict:
+    """Mechanically fetch detail facts for pending candidates.
+
+    Bounded (default 24/slot) so the LLM does not browse every candidate
+    page itself. Already-enriched ledger rows are skipped.
+    """
+    limit = int(config.get("detail_max_candidates", 24))
+    stats = {"attempted": 0, "succeeded": 0, "failed": 0, "skipped": 0}
+    fetch = fetch_fn or (lambda cand: fetch_detail(cand, robots))
+    for candidate in candidates:
+        metadata = candidate.setdefault("metadata", {})
+        if (metadata.get("detail") or {}).get("status") == "ok":
+            stats["skipped"] += 1
+            continue
+        if stats["attempted"] >= limit:
+            stats["skipped"] += 1
+            continue
+        stats["attempted"] += 1
+        detail = fetch(candidate)
+        metadata["detail"] = detail
+        if detail.get("status") == "ok":
+            stats["succeeded"] += 1
+            if detail.get("description") and not candidate.get("summary"):
+                candidate["summary"] = detail["description"]
+            if detail.get("published_at") and not candidate.get("published_at"):
+                candidate["published_at"] = detail["published_at"]
+            if detail.get("modified_at") and not candidate.get("updated_at"):
+                candidate["updated_at"] = detail["modified_at"]
+        else:
+            stats["failed"] += 1
+        time.sleep(0.15)
+    return stats
+
+
 def candidate_key(candidate: dict) -> str:
     basis = candidate.get("url") or normalize_title(candidate.get("title"))
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:24]
@@ -776,6 +979,19 @@ def render_markdown(snapshot: dict) -> str:
         )
         if summary:
             lines.append(f"  {summary}")
+        detail = (candidate.get("metadata") or {}).get("detail") or {}
+        if detail.get("status") == "ok":
+            facts = []
+            if detail.get("prices"):
+                facts.append("価格: " + " / ".join(detail["prices"][:4]))
+            if detail.get("dates"):
+                facts.append("日付: " + " / ".join(detail["dates"][:4]))
+            if detail.get("description"):
+                facts.append(clean_text(detail["description"], 160))
+            if facts:
+                lines.append("  詳細機械抽出: " + " | ".join(facts))
+        elif detail.get("status"):
+            lines.append(f"  詳細機械抽出: {detail['status']}")
     lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -934,6 +1150,12 @@ def collect(
         for cat in categories:
             category_counts[cat] = category_counts.get(cat, 0) + 1
     pending = selected[: int(config.get("max_candidates", 80))]
+    detail_stats = enrich_candidates(pending, config, robots)
+    # Persist enriched detail back into the ledger so the next slot does
+    # not refetch the same pages.
+    for row in pending:
+        if row.get("key") in ledger:
+            ledger[row["key"]] = row
 
     snapshot = {
         "schema_version": 1,
@@ -950,6 +1172,7 @@ def collect(
             "new_candidate_count": sum(
                 1 for row in pending if row.get("is_new")
             ),
+            "detail": detail_stats,
         },
         "sources": health_rows,
         "candidates": pending,

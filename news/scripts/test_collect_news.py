@@ -121,5 +121,54 @@ class CollectorTests(unittest.TestCase):
         self.assertNotIn("Old pending", markdown)
 
 
+    def test_clean_text_drops_html_fragments(self):
+        cleaned = collector.clean_text(
+            'ss-release"> 16分前 株式会社V <a href="/main/html/rd/p/x" class="y">'
+        )
+        self.assertNotIn("href", cleaned)
+        self.assertNotIn("ss-release", cleaned)
+        self.assertIn("株式会社V", cleaned)
+
+    def test_detail_metadata_extraction(self):
+        body = """
+        <html><head>
+        <meta name="description" content="VRChat向け衣装です。">
+        <meta property="article:published_time" content="2026-12-06T10:00:00+09:00">
+        <script type="application/ld+json">
+        {"@type":"Product","offers":{"price":"1500"}}
+        </script></head><body><nav>menu</nav>
+        <p>通常価格2,000円→1,500円、発売記念セールは2026年12月11日18:00までです。</p>
+        </body></html>
+        """.encode()
+        detail = collector.extract_detail_metadata(
+            body, "https://example.com/items/1"
+        )
+        self.assertEqual(detail["status"], "ok")
+        self.assertIn("VRChat向け衣装", detail["description"])
+        self.assertTrue(any("1,500" in p for p in detail["prices"]))
+        self.assertTrue(any("12月11日" in d for d in detail["dates"]))
+        self.assertTrue(detail["snippets"])
+
+    def test_enrich_candidates_is_bounded_and_skips_done(self):
+        candidates = [
+            {"title": "A", "url": "https://example.com/a", "metadata": {}},
+            {"title": "B", "url": "https://example.com/b",
+             "metadata": {"detail": {"status": "ok"}}},
+            {"title": "C", "url": "https://example.com/c", "metadata": {}},
+        ]
+        stats = collector.enrich_candidates(
+            candidates,
+            {"detail_max_candidates": 1},
+            collector.RobotsCache(),
+            fetch_fn=lambda cand: {
+                "status": "ok", "description": "desc",
+                "published_at": None, "modified_at": None,
+            },
+        )
+        self.assertEqual(stats["attempted"], 1)
+        self.assertEqual(stats["succeeded"], 1)
+        self.assertEqual(stats["skipped"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
