@@ -208,28 +208,35 @@ def last_counted_random_time(ledger):
 
 
 def cap_status_from_counts(counts, limits=None):
-    """B2上限式の正本: 直近+投稿<=30/h、定期+直近<=20/h、
-    合算<=40/h（長期専用上限なし・応答制限なし）。"""
+    """上限式の正本（2026-12-08 10:33 JST あ〜る変更）:
+    直近+投稿<=30/h、定期+長期<=20/h。合算安全上限は
+    30+20=50/h に整合させた（旧40/hのままだと合算が先に
+    効いて群上限が実質無効になるため）。応答制限なし。"""
     limits = limits or {}
     c = counts or {}
     rp = limits.get("recent_post_max_per_hour", 30)
-    pr = limits.get("periodic_recent_max_per_hour", 20)
-    combined = limits.get("combined_max_posts_per_hour", 40)
+    pl = limits.get("periodic_longterm_max_per_hour",
+                    limits.get("periodic_recent_max_per_hour", 20))
+    combined = limits.get("combined_max_posts_per_hour", 50)
+    recent_post = c.get("recent", 0) + c.get("post", 0)
+    periodic_longterm = c.get("periodic", 0) + c.get("longterm", 0)
+    total = c.get("total", 0)
     return {
-        "recent_post": c.get("recent", 0) + c.get("post", 0),
+        "recent_post": recent_post,
         "recent_post_cap": rp,
-        "periodic_recent": c.get("periodic", 0) + c.get("recent", 0),
-        "periodic_recent_cap": pr,
-        "combined": c.get("total", 0),
+        "periodic_longterm": periodic_longterm,
+        "periodic_longterm_cap": pl,
+        # 旧キー互換（値は新式）。
+        "periodic_recent": periodic_longterm,
+        "periodic_recent_cap": pl,
+        "combined": total,
         "combined_cap": combined,
-        "recent_blocked": c.get("recent", 0) + c.get("post", 0) >= rp
-        or c.get("periodic", 0) + c.get("recent", 0) >= pr
-        or c.get("total", 0) >= combined,
-        "periodic_blocked": c.get("periodic", 0)
-        + c.get("recent", 0) >= pr or c.get("total", 0) >= combined,
-        "post_blocked": c.get("recent", 0) + c.get("post", 0) >= rp
-        or c.get("total", 0) >= combined,
-        "longterm_blocked": c.get("total", 0) >= combined,
+        "recent_blocked": recent_post >= rp or total >= combined,
+        "periodic_blocked": periodic_longterm >= pl
+        or total >= combined,
+        "post_blocked": recent_post >= rp or total >= combined,
+        "longterm_blocked": periodic_longterm >= pl
+        or total >= combined,
         "response_blocked": False,
     }
 

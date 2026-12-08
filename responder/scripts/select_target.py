@@ -16,11 +16,15 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     config channel entry carries reply_via_forward_channel_id, the
     decision target is annotated forward_to_channel_id, and
     post_reply.py posts plain into the forward channel). It counts
-    as a normal reply for ledger dedupe and the random caps, but is
-    exempt from the consecutive-reply limit (あ〜る 2026-12-07
-    03:30 JST, like response-module transfers): 日記 candidates are
-    never excluded by that rule and a forwarded diary reply landed
-    in ざつだん！ is not counted in the trailing run. 部室（別ゲー部）
+    as a normal reply for ledger dedupe and the random caps, and
+    since 2026-12-08 10:29 JST (あ〜る指摘) it is also subject to
+    the consecutive-reply limit judged on the destination
+    channel: 日記 candidates are excluded while ざつだん！ ends
+    with the limit of consecutive bot posts, and forwarded diary
+    replies count in that trailing run (the 2026-12-07 03:30
+    exemption let るる flood ざつだん！). Only response-module
+    items (mentions, dengon ack, transfers) stay exempt.
+    部室（別ゲー部）
     (forum, 1541829247629533324) was added the same day; its threads
     are reply targets exactly like ラウンジ threads.
   * human messages only: bot authors (including this bot itself) are
@@ -340,9 +344,9 @@ DEFAULT_LIMITS = {
     # ages 1週間/1カ月/3カ月/6カ月/1年, final stage open-ended.
     "longterm_band_edges_hours": [168, 720, 2160, 4320, 8760, 26280, 43800, 87600],
     "recent_post_max_per_hour": 30,
-    "periodic_recent_max_per_hour": 20,
+    "periodic_longterm_max_per_hour": 20,
     "interval_seconds": 0,
-    "combined_max_posts_per_hour": 40,
+    "combined_max_posts_per_hour": 50,
     "cooldown_minutes": 0,
     # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
     # あ〜る; first edge 4h -> 3h on 2026-12-07 21:54 JST):
@@ -366,6 +370,14 @@ DEFAULT_LIMITS = {
     # candidates are excluded. Voice channels are unrestricted.
     # responder/config.json limits override this fallback.
     "max_consecutive_text_replies": 2,
+    # Component pacing (2026-12-08 10:29 JST, あ〜る指摘):
+    # periodic/longterm run on the 3-minute base, but a component
+    # may not post again until this many minutes after its last
+    # delivered random post. Without it the longterm queue head
+    # (oldest-first) marched through 日記！ every wake and flooded
+    # ざつだん！ with forwarded diary replies ~9 minutes apart.
+    "periodic_min_interval_minutes": 10,
+    "longterm_min_interval_minutes": 30,
 }
 
 # Stage boundaries (hours). The staged lookback is abolished,
@@ -879,15 +891,13 @@ def collect_candidates(snapshot, ledger, config, limits, now,
     config_by_id = {
         str(c.get("id")): c for c in config.get("channels", [])
     }
-    forwarded_bot_ids = {
-        str(post.get("bot_message_id"))
-        for post in ledger.get("posts", [])
-        if post.get("forward_to_channel_id")
-        and post.get("bot_message_id")
-    }
+    # Forwarded diary replies landed in ざつだん！ ARE counted in
+    # the trailing run (2026-12-08 10:29 JST, あ〜る指摘: the old
+    # exemption let るる post 3+ in a row in ざつだん！ forever).
+    # Only response-module items (mentions/dengon ack/transfers)
+    # stay exempt, and they never pass through this filter.
     channel_states = consecutive_channel_states(
-        snapshot, config, limits, now, bot_id,
-        ignore_message_ids=forwarded_bot_ids)
+        snapshot, config, limits, now, bot_id)
     kinds = {}
 
     # 1.3 ledger reference, including the judgment/rejection
@@ -1022,15 +1032,17 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         # selection falls back to another channel (the voice
         # channel is never blocked). Mentions returned above and
         # are exempt.
-        # Forwarded-reply channels (日記！ -> ざつだん！) are exempt
-        # from the consecutive-reply limit (あ〜る 2026-12-07
-        # 03:30 JST): their candidates are never dropped by it.
+        # The limit is judged on the DESTINATION channel: a
+        # forwarded 日記！ reply lands in ざつだん！, so it is
+        # dropped while ざつだん！ ends with the limit of
+        # consecutive bot posts (2026-12-08 10:29 JST, あ〜る;
+        # supersedes the 2026-12-07 03:30 exemption).
         home_cfg = config_by_id.get(str(home_id)) or {}
-        if not home_cfg.get("reply_via_forward_channel_id"):
-            state = channel_states.get(
-                str(msg.get("channel_id") or ""))
-            if state and state.get("blocked"):
-                continue
+        dest_id = str(home_cfg.get("reply_via_forward_channel_id")
+                      or msg.get("channel_id") or "")
+        state = channel_states.get(dest_id)
+        if state and state.get("blocked"):
+            continue
         candidates.append((ts, msg))
 
     return candidates, kinds, snapshot_by_id, stages, channel_states
@@ -1106,6 +1118,83 @@ def annotate_forward_target(target, config):
                 target["forward_to_channel_id"] = str(forward_id)
             break
     return target
+
+
+def _recent_random_posts(ledger, count=20):
+    """Latest delivered random reply posts, newest first."""
+    posts = [
+        p for p in (ledger or {}).get("posts", [])
+        if p.get("kind", "reply") == "reply"
+        and p.get("reason") == "random" and not p.get("resend")]
+    posts.sort(key=lambda p: str(p.get("posted_at") or ""))
+    return list(reversed(posts[-count:]))
+
+
+def component_interval_blocked(ledger, component, limits, now):
+    """True while the component's minimum posting interval runs.
+
+    Pacing guard (2026-12-08 10:29 JST): periodic/longterm share
+    the 3-minute base, so without a per-component interval the
+    longterm head posted every wake. Only delivered random posts
+    of the same component start the clock.
+    """
+    try:
+        minutes = float(
+            limits.get(f"{component}_min_interval_minutes", 0) or 0)
+    except (TypeError, ValueError):
+        minutes = 0
+    if minutes <= 0:
+        return False
+    for post in _recent_random_posts(ledger, count=200):
+        if post.get("component") != component:
+            continue
+        try:
+            posted = parse_ts(post.get("posted_at"))
+        except (TypeError, ValueError):
+            continue
+        return (now - posted).total_seconds() < minutes * 60
+    return False
+
+
+def diversify_queue(queue, ledger, snapshot_by_id):
+    """Reorder a periodic/longterm queue against channel/author bias.
+
+    Oldest-first alone marched through the oldest cluster (日記！
+    entries from 2026-11-11 headed the whole longterm queue), so
+    every pick quoted the diary. Candidates whose home channel /
+    author already dominate the latest random posts are pushed
+    back; oldest-first still decides within equal bias. As other
+    channels get picked their counts rise and the diary returns,
+    so nothing starves permanently.
+    """
+    if len(queue) < 2:
+        return queue
+    chan_counts = {}
+    author_counts = {}
+    for post in _recent_random_posts(ledger, count=20):
+        target = snapshot_by_id.get(
+            str(post.get("target_message_id") or "")) or {}
+        home = str(post.get("target_channel_id")
+                   or target.get("parent_id")
+                   or target.get("channel_id")
+                   or post.get("channel_id") or "")
+        if home:
+            chan_counts[home] = chan_counts.get(home, 0) + 1
+        author = str(target.get("author_id") or "")
+        if author:
+            author_counts[author] = author_counts.get(author, 0) + 1
+    if not chan_counts and not author_counts:
+        return queue
+
+    def key(pair):
+        ts, msg = pair
+        home = str(msg.get("parent_id") if msg.get("is_thread")
+                   else msg.get("channel_id") or "")
+        return (chan_counts.get(home, 0),
+                author_counts.get(str(msg.get("author_id") or ""), 0),
+                ts, str(msg.get("id") or ""))
+
+    return sorted(queue, key=key)
 
 
 def decide(snapshot, ledger, config, now, rng, probability,
@@ -1281,8 +1370,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
         count = min(
             max_simultaneous,
             b2caps["recent_post_cap"] - b2caps["recent_post"],
-            b2caps["periodic_recent_cap"]
-            - b2caps["periodic_recent"],
             b2caps["combined_cap"] - b2caps["combined"])
         passed, chosen_list = components.random_gate_choices(
             rng, pool, limits["random_probability"], count)
@@ -1316,7 +1403,13 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "no_longterm_candidates",
                           component="longterm")
         stage_start, queue = staged
-        queue = _text_before_vc(queue, config)
+        if component_interval_blocked(
+                ledger, "longterm", limits, now):
+            return result("none", "component_interval",
+                          component="longterm",
+                          stage_hours=stage_start)
+        queue = _text_before_vc(
+            diversify_queue(queue, ledger, snapshot_by_id), config)
         # No longterm-specific hourly cap: the combined cap check
         # above is the only hourly limit for this component.
         if not components.random_gate(
@@ -1342,7 +1435,13 @@ def decide(snapshot, ledger, config, now, rng, probability,
         random_candidates, periodic_band_edges(limits), now)
     if banded:
         band_ceiling, queue = banded
-        queue = _text_before_vc(queue, config)
+        if component_interval_blocked(
+                ledger, "periodic", limits, now):
+            return result("none", "component_interval",
+                          component="periodic",
+                          stage_hours=band_ceiling)
+        queue = _text_before_vc(
+            diversify_queue(queue, ledger, snapshot_by_id), config)
         if b2caps["periodic_blocked"]:
             return result("none", "hourly_cap",
                           component="periodic",
@@ -1369,7 +1468,13 @@ def decide(snapshot, ledger, config, now, rng, probability,
         random_candidates, longterm_band_edges(limits), now)
     if staged and not b2caps["longterm_blocked"]:
         stage_start, queue = staged
-        queue = _text_before_vc(queue, config)
+        if component_interval_blocked(
+                ledger, "longterm", limits, now):
+            return result("none", "component_interval",
+                          component="longterm",
+                          stage_hours=stage_start)
+        queue = _text_before_vc(
+            diversify_queue(queue, ledger, snapshot_by_id), config)
         if components.random_gate(rng, limits["random_probability"]):
             target, ctx = with_context(snapshot_by_id, queue[0][1])
             annotate_forward_target(target, config)

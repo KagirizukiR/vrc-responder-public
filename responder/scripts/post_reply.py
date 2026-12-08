@@ -39,8 +39,11 @@ a PLAIN message into that channel (ざつだん！) with the target
 message URL attached, never in place in 日記！, so the diary's
 archive character is preserved. It stays kind="reply" for ledger
 dedupe and the random caps, and the ledger post records
-forward_to_channel_id so selection does not count it in the
-consecutive-reply trailing run (exempt, あ〜る 2026-12-07 03:30).
+forward_to_channel_id; since 2026-12-08 10:29 JST (あ〜る指摘)
+it IS counted in the destination channel's consecutive-reply
+trailing run and this script rechecks that limit on the
+destination channel before posting (the old exemption flooded
+ざつだん！). Only response-module items stay exempt.
 A reply item may carry "suppress_forward_fallback": true (content-
 less webhook-reply target, あ〜る 2026-12-06 12:22 JST): the plain
 in-place fallback still runs, but the ざつだん！ forward fallback
@@ -660,15 +663,20 @@ def main():
                     if url not in content:
                         content = f"{content}\n分身の返信: {url}"
                     break
-        # 投稿直前の連続再判定（ランダム系のみ、応答/投稿/転送除外）。
+        # 投稿直前の連続再判定（ランダム系＋投稿ラベル、応答系
+        # のみ除外）。転送投稿も対象で、判定は宛先チャンネル
+        # （日記！転送ならざつだん！）で行う（2026-12-08 10:29
+        # JST あ〜る指摘: 転送免除でざつだん！が連続投稿だらけ
+        # になっていた）。
+        dest_channel_id = str(
+            item.get("forward_to_channel_id") or channel_id)
         if (kind == "reply"
                 and item.get("reason") not in ("mention",
                                                "dengon_ack")
-                and component != "post" and not args.dry_run
-                and token and not item.get("forward_to_channel_id")):
+                and not args.dry_run and token):
             try:
                 trailing = trailing_bot_posts(
-                    token, channel_id,
+                    token, dest_channel_id,
                     str(config.get("bot_application_id") or ""))
             except Exception as exc:  # noqa: BLE001
                 print(f"WARNING: consecutive recheck failed: {exc}",
@@ -677,7 +685,8 @@ def main():
             limit = int(limits_cfg.get(
                 "max_consecutive_text_replies", 2) or 0)
             chan_cfg = next((c for c in config.get("channels", [])
-                             if str(c.get("id")) == channel_id), {})
+                             if str(c.get("id")) == dest_channel_id),
+                            {})
             if (limit > 0 and trailing >= limit
                     and chan_cfg.get("kind") != "voice"):
                 print(f"skip {path}: consecutive limit recheck "
