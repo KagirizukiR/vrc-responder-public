@@ -1,4 +1,4 @@
-name: Responder recent+periodic component (public shell)
+name: 直近・定期返信（公開側）
 
 # Split design (approved by the owner 2026-12-06 22:30 JST):
 # this PUBLIC repository holds code only — no snapshots, no ledger, no

@@ -1,4 +1,4 @@
-name: VRChat news collector (public shell)
+name: VRChatニュース収集（公開側）
 
 # Mechanical pre-collection for the VRChat news worker. This PUBLIC repo
 # holds code only; candidate snapshots and the ledger are committed to the

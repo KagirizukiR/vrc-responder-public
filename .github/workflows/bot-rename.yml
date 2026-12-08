@@ -1,4 +1,4 @@
-name: Bot rename (one-shot, owner instruction 2026-12-08)
+name: Bot名変更（単発）
 
 # One-shot: rename the bunshin bot to 「るる」 (owner instruction
 # 2026-12-08 04:08 JST). Tries PATCH /users/@me with
