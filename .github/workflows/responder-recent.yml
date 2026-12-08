@@ -102,7 +102,7 @@ jobs:
           git checkout -- responder/scripts
           mkdir -p responder/inbox responder/recent responder/periodic responder/longterm
           touch responder/recent/decision.json responder/periodic/decision.json responder/longterm/decision.json
-          git add responder/inbox responder/recent/decision.json responder/periodic/decision.json responder/longterm/decision.json responder/state/ledger.json responder/outbox
+          git add responder/inbox responder/recent/decision.json responder/periodic/decision.json responder/longterm/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon
           if git diff --cached --quiet; then
             echo "no changes"
           else

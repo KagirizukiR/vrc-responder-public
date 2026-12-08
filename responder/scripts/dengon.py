@@ -87,12 +87,29 @@ _ENTRY_RE = re.compile(
     r"(?: / 種別: (?P<kind>\S+))?"
     r"(?: / リマインド上限: (?P<reminder_max>\d+))?"
     r"(?: / リマインド間隔分: (?P<reminder_interval>\d+))?"
+    r"(?: / 開始: (?P<reminder_start>\S+))?"
+    r"(?: / 終了: (?P<reminder_end>\S+))?"
     r"(?: / component=(?P<component>\S+))?$")
 _MARKER_RE = re.compile(r"^- 配送済: 伝言ID: ([0-9a-f]{12})\b")
+_SKIP_RE = re.compile(
+    r"^- 見送り: 伝言ID: (?P<id>[0-9a-f]{12}) / 回数: (?P<count>\d+)"
+    r" / 種別: (?P<kind>\S+) / 日時: (?P<at>\S+)"
+    r"(?: / チャンネルID: (?P<channel_id>\S+))?"
+    r"(?: / 対象ID: (?P<participant_id>\S+))?"
+    r"(?: / セッションID: (?P<session_id>\S+))?"
+    r"(?: / 参加種別: (?P<session_kind>\S+))?"
+    r"(?: / 通知キー: (?P<notification_key>\S+))?"
+    r"(?: / 直上ID: (?P<latest_message_id>\S+))?"
+    r"(?: / 対象: (?P<audience>.+))?$")
 _NOTIFY_RE = re.compile(
     r"^- 通知: 伝言ID: (?P<id>[0-9a-f]{12}) / 回数: (?P<count>\d+)"
     r" / 種別: (?P<kind>\S+) / 日時: (?P<at>\S+)"
     r"(?: / チャンネルID: (?P<channel_id>\S+))?"
+    r"(?: / 対象ID: (?P<participant_id>\S+))?"
+    r"(?: / セッションID: (?P<session_id>\S+))?"
+    r"(?: / 参加種別: (?P<session_kind>\S+))?"
+    r"(?: / 参加日時: (?P<joined_at>\S+))?"
+    r"(?: / 通知キー: (?P<notification_key>\S+))?"
     r"(?: / 対象: (?P<audience>.+))?$")
 
 
@@ -125,6 +142,317 @@ def _moment(now):
             moment = moment.replace(tzinfo=JST)
         return moment.astimezone(JST)
     return datetime.now(JST)
+
+_KANJI_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_NUM = r"(?:\d+|[一二三四五六七八九十]+)"
+_TIME_EXPR_RE = re.compile(
+    r"(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?"
+    r"|(?:\d{4}年)?\d{1,2}月\d{1,2}日"
+    r"(?:\s*(?:午前|午後|朝|昼|夕方|夜|深夜)?\s*"
+    r"(?:\d{1,2}(?:時(?:\d{1,2}分|半)?|:\d{2})))?"
+    r"|(?:今日|明日|明後日|今夜|明朝|翌朝|今朝)"
+    r"(?:の)?\s*(?:午前|午後|朝|昼|夕方|夜|深夜)?\s*"
+    r"(?:\d{1,2}(?:時(?:\d{1,2}分|半)?|:\d{2}))?"
+    r"|今から\s*(?:" + _NUM + r"\s*時間(?:\s*" + _NUM +
+    r"\s*分)?|" + _NUM + r"\s*分|半時間|1時間半)\s*後"
+    r"|(?:" + _NUM + r"\s*時間(?:\s*" + _NUM + r"\s*分)?|"
+    + _NUM + r"\s*分|半時間|1時間半)\s*後"
+    r"|(?:" + _NUM + r"\s*時間(?:\s*" + _NUM + r"\s*分)?|"
+    + _NUM + r"\s*分|半時間|1時間半)(?!後)"
+    r"|(?:午前|午後|朝|昼|夕方|夜|深夜)?\s*"
+    r"\d{1,2}(?:時(?:\d{1,2}分|半)?|:\d{2})"
+    r"|今から|今すぐ|すぐ)")
+
+
+def _number(text):
+    text = str(text or "").strip()
+    if text.isdigit():
+        return int(text)
+    if text in _KANJI_NUM:
+        return _KANJI_NUM[text]
+    if text.startswith("十") and len(text) == 2:
+        return 10 + _KANJI_NUM.get(text[1], 0)
+    if text.endswith("十") and len(text) == 2:
+        return _KANJI_NUM.get(text[0], 0) * 10
+    if len(text) == 3 and text[1] == "十":
+        return (_KANJI_NUM.get(text[0], 0) * 10
+                + _KANJI_NUM.get(text[2], 0))
+    raise ValueError("bad number: " + text)
+
+
+def _relative_delta(text):
+    text = re.sub(r"\s+", "", str(text or ""))
+    if "半時間" in text:
+        return timedelta(minutes=30)
+    if "1時間半" in text or "一時間半" in text:
+        return timedelta(minutes=90)
+    hours = re.search(r"(" + _NUM + r")時間", text)
+    minutes = re.search(r"(" + _NUM + r")分", text)
+    if not hours and not minutes:
+        return None
+    return timedelta(
+        hours=_number(hours.group(1)) if hours else 0,
+        minutes=_number(minutes.group(1)) if minutes else 0)
+
+
+def _parse_time_expr(text, now, base_date=None):
+    """Parse one Japanese time expression without guessing.
+
+    Returns moment plus provenance flags, or an ambiguity reason.
+    Bare 1-12時 is ambiguous unless a daypart/date context makes
+    the meridiem explicit; callers may still resolve an end time
+    from an unambiguous start (21時から1時まで).
+    """
+    raw = _clean(text, "reminder_time", 200, required=False)
+    if not raw:
+        return {"ok": False, "reason": "missing"}
+    compact = re.sub(r"\s+", "", raw)
+    if compact in ("今から", "今すぐ", "すぐ"):
+        return {"ok": True, "moment": now, "relative": True,
+                "explicit_date": True, "explicit_meridiem": True,
+                "text": raw}
+    delta = _relative_delta(compact)
+    if delta is not None and compact.endswith("後"):
+        return {"ok": True, "moment": now + delta,
+                "relative": True, "explicit_date": True,
+                "explicit_meridiem": True, "text": raw}
+    iso = re.fullmatch(
+        r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})"
+        r"(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?", compact)
+    if iso:
+        if iso.group(4) is None:
+            return {"ok": False, "reason": "date_without_time",
+                    "text": raw}
+        try:
+            moment = datetime(
+                int(iso.group(1)), int(iso.group(2)),
+                int(iso.group(3)), int(iso.group(4)),
+                int(iso.group(5)), int(iso.group(6) or 0),
+                tzinfo=JST)
+        except ValueError:
+            return {"ok": False, "reason": "invalid_time",
+                    "text": raw}
+        return {"ok": True, "moment": moment, "relative": False,
+                "explicit_date": True, "explicit_meridiem": True,
+                "text": raw}
+
+    day = base_date or now.date()
+    explicit_date = base_date is not None
+    date_match = re.search(
+        r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日", compact)
+    if date_match:
+        year = int(date_match.group(1) or now.year)
+        try:
+            day = datetime(year, int(date_match.group(2)),
+                           int(date_match.group(3)),
+                           tzinfo=JST).date()
+        except ValueError:
+            return {"ok": False, "reason": "invalid_time",
+                    "text": raw}
+        # A month/day already past with no year usually means
+        # next year only at year boundary; otherwise ask back
+        # through the past-start check instead of guessing.
+        explicit_date = True
+    else:
+        for word, offset in (("明後日", 2), ("明日", 1),
+                             ("明朝", 1), ("翌朝", 1),
+                             ("今日", 0), ("今夜", 0),
+                             ("今朝", 0)):
+            if word in compact:
+                day = now.date() + timedelta(days=offset)
+                explicit_date = True
+                break
+
+    clock = re.search(
+        r"(午前|午後|朝|昼|夕方|夜|深夜)?(\d{1,2})"
+        r"(?:時(\d{1,2})分|時半|:(\d{2})|時)", compact)
+    if not clock:
+        return {"ok": False, "reason": "date_without_time",
+                "text": raw}
+    daypart = clock.group(1) or ""
+    if not daypart:
+        for word in ("今夜", "明朝", "翌朝", "今朝"):
+            if word in compact:
+                daypart = word
+                break
+    hour = int(clock.group(2))
+    minute = 30 if "時半" in compact else int(
+        clock.group(3) or clock.group(4) or 0)
+    if hour > 23 or minute > 59:
+        return {"ok": False, "reason": "invalid_time",
+                "text": raw}
+    explicit_meridiem = hour == 0 or hour > 12
+    if daypart in ("午後", "夕方", "夜", "今夜"):
+        if hour < 12:
+            hour += 12
+        explicit_meridiem = True
+    elif daypart in ("午前", "朝", "昼", "深夜", "明朝",
+                     "翌朝", "今朝"):
+        if daypart == "昼" and hour < 12:
+            hour += 12
+        explicit_meridiem = True
+    moment = datetime(day.year, day.month, day.day, hour,
+                      minute, tzinfo=JST)
+    return {"ok": True, "moment": moment, "relative": False,
+            "explicit_date": explicit_date,
+            "explicit_meridiem": explicit_meridiem,
+            "bare_hour": int(clock.group(2)), "text": raw}
+
+
+def _window_clarification(reason):
+    questions = {
+        "missing": "リマインドの開始と終了を教えて？",
+        "missing_start": "リマインドは何時から始める？",
+        "missing_end": "リマインドは何時まで続ける？",
+        "ambiguous_meridiem":
+            "その時刻は午前・午後どっち？開始と終了を教えて？",
+        "date_without_time":
+            "日付は分かったけど、何時から何時まで？",
+        "invalid_time": "時刻が読み取れなかった。開始と終了を教えて？",
+        "past": "その開始時刻は過ぎてる。いつから始める？",
+        "too_long": "期間が長すぎる。開始と終了を確認して？",
+        "relative_end":
+            "終了の相対時刻は、今から数える？開始から数える？",
+    }
+    return questions.get(reason, questions["missing"])
+
+
+def parse_reminder_window(start_text="", end_text="",
+                          window_text="", now=None):
+    """Resolve a reminder window from the requester's wording."""
+    moment = _moment(now)
+    start_text = _clean(start_text, "reminder_start", 500,
+                        required=False)
+    end_text = _clean(end_text, "reminder_end", 500,
+                      required=False)
+    window_text = _clean(window_text, "reminder_window", 1000,
+                         required=False)
+    if window_text and not (start_text and end_text):
+        now_range = re.search(
+            r"今から\s*((?:" + _NUM + r"\s*時間(?:\s*" + _NUM +
+            r"\s*分)?|" + _NUM +
+            r"\s*分|半時間|1時間半)\s*後)\s*まで", window_text)
+        if now_range:
+            start_text = start_text or "今から"
+            end_text = end_text or now_range.group(1)
+        matches = list(_TIME_EXPR_RE.finditer(window_text))
+        # Prefer the pair joined by から/〜/-; this keeps other
+        # times in the sentence from becoming the window.
+        pair = None
+        for first, second in zip(matches, matches[1:]):
+            between = window_text[first.end():second.start()]
+            if re.search(r"から|〜|~|–|—|-", between):
+                pair = (first, second)
+                break
+        if pair is None and len(matches) >= 2:
+            pair = (matches[0], matches[1])
+        if pair is not None:
+            start_text = start_text or pair[0].group(0)
+            end_text = end_text or pair[1].group(0)
+            # 「21時から2時間まで」: bare duration after から is
+            # a length from the start, not a clock time.
+            tail = window_text[pair[1].end():pair[1].end() + 4]
+            if (not end_text.endswith("後")
+                    and _relative_delta(end_text) is not None
+                    and "まで" in tail):
+                end_text += "後"
+                end_is_duration = True
+            else:
+                end_is_duration = False
+        else:
+            end_is_duration = False
+            if matches and not start_text:
+                start_text = matches[0].group(0)
+    else:
+        end_is_duration = False
+    if not start_text:
+        reason = "missing_start" if end_text else "missing"
+        return {"ok": False, "needs_clarification": True,
+                "reason": reason,
+                "clarification_question":
+                    _window_clarification(reason)}
+    if not end_text:
+        reason = "missing_end"
+        return {"ok": False, "needs_clarification": True,
+                "reason": reason,
+                "clarification_question":
+                    _window_clarification(reason)}
+    start = _parse_time_expr(start_text, moment)
+    if not start.get("ok"):
+        reason = start.get("reason") or "invalid_time"
+        return {"ok": False, "needs_clarification": True,
+                "reason": reason,
+                "clarification_question":
+                    _window_clarification(reason)}
+    # End inherits the start's date when it only names a clock.
+    base_date = (start["moment"].date()
+                 if not start.get("relative") else None)
+    end = _parse_time_expr(end_text, moment, base_date=base_date)
+    if not end.get("ok"):
+        reason = end.get("reason") or "invalid_time"
+        return {"ok": False, "needs_clarification": True,
+                "reason": reason,
+                "clarification_question":
+                    _window_clarification(reason)}
+    start_at, end_at = start["moment"], end["moment"]
+    if end_is_duration:
+        end_at = start_at + _relative_delta(end_text)
+    elif (end.get("relative") and not start.get("relative")
+            and start_at > moment + timedelta(minutes=1)):
+        # 「21時から2時間後まで」 can count from now or start.
+        duration_end = start_at + _relative_delta(end_text)
+        if duration_end != end_at and end_at > start_at:
+            reason = "relative_end"
+            return {"ok": False, "needs_clarification": True,
+                    "reason": reason,
+                    "clarification_question":
+                        _window_clarification(reason)}
+        if end_at <= start_at:
+            end_at = duration_end
+    if not start.get("explicit_meridiem"):
+        # A bare end can be resolved by an unambiguous start
+        # (21時から1時まで), but a bare start cannot.
+        reason = "ambiguous_meridiem"
+        return {"ok": False, "needs_clarification": True,
+                "reason": reason,
+                "clarification_question":
+                    _window_clarification(reason)}
+    if not end.get("explicit_meridiem"):
+        # Try the other meridiem only when it makes a same-day
+        # end after the start; otherwise overnight rule below
+        # resolves 21時から1時まで to 01:00 next day.
+        alt = end_at + timedelta(hours=12)
+        if start_at < alt <= start_at + timedelta(hours=12):
+            end_at = alt
+    if end_at <= start_at:
+        end_at += timedelta(days=1)
+    if start_at < moment - timedelta(minutes=1):
+        reason = "past"
+        return {"ok": False, "needs_clarification": True,
+                "reason": reason,
+                "clarification_question":
+                    _window_clarification(reason)}
+    if end_at - start_at > timedelta(days=31):
+        reason = "too_long"
+        return {"ok": False, "needs_clarification": True,
+                "reason": reason,
+                "clarification_question":
+                    _window_clarification(reason)}
+    return {
+        "ok": True, "needs_clarification": False,
+        "start": start_at.isoformat(timespec="seconds"),
+        "end": end_at.isoformat(timespec="seconds"),
+        "start_text": start_text, "end_text": end_text,
+    }
+
+
+def _format_window(start, end):
+    def fmt(value):
+        item = _moment(value)
+        return "%d月%d日%d:%02d" % (
+            item.month, item.day, item.hour, item.minute)
+    return fmt(start) + "から" + fmt(end) + "まで"
 
 
 def crew_aliases(repo):
@@ -211,7 +539,7 @@ def _scan(repo):
             if marker:
                 delivered_ids.add(marker.group(1))
                 continue
-            notify = _NOTIFY_RE.match(line)
+            notify = _NOTIFY_RE.match(line) or _SKIP_RE.match(line)
             if notify:
                 item = notify.groupdict()
                 item["count"] = int(item["count"])
@@ -257,12 +585,24 @@ def _append_line(repo, day, line):
     return rel.replace(os.sep, "/")
 
 
+def _record_ack(recipient, content, start="", end=""):
+    if start and end:
+        return ("了解、%s宛てに%s、VCに来た人へ「%s」って"
+                "リマインドするね" % (
+                    recipient, _format_window(start, end),
+                    content))
+    return "了解、%s宛てに「%s」って伝えるね" % (
+        recipient, content)
+
+
 def record(repo, recipient, sender, content, recipient_id="",
            sender_id="", source_message_id="", component="",
            broadcast=False,
            reminder_max=DEFAULT_REMINDER_MAX,
            reminder_interval_minutes=
            DEFAULT_REMINDER_INTERVAL_MINUTES,
+           reminder_start="", reminder_end="",
+           reminder_window="", vc_reminder=False,
            now=None):
     """Save a relay into the knowledge 伝言 component.
 
@@ -285,7 +625,27 @@ def record(repo, recipient, sender, content, recipient_id="",
             "component must be one of: " + ", ".join(COMPONENTS))
     moment = _moment(now)
     is_broadcast = bool(broadcast) or recipient in BROADCAST_RECIPIENTS
-    if is_broadcast:
+    wants_vc_reminder = bool(
+        vc_reminder or reminder_start or reminder_end
+        or reminder_window)
+    window = None
+    if wants_vc_reminder:
+        window = parse_reminder_window(
+            start_text=reminder_start, end_text=reminder_end,
+            window_text=reminder_window, now=moment)
+        if not window.get("ok"):
+            question = window.get("clarification_question") or ""
+            return {
+                "id": "", "recorded": False, "duplicate": False,
+                "needs_clarification": True,
+                "clarification_reason": window.get("reason"),
+                "clarification_question": question,
+                "ack_text": question,
+                "recipient": recipient, "sender": sender,
+                "content": content, "broadcast": is_broadcast,
+                "kind": "vc_reminder", "publish_paths": [],
+            }
+    if is_broadcast and not wants_vc_reminder:
         recipient = "みんな"
         recipient_id = ""
         if reminder_max not in (2, 3):
@@ -299,6 +659,22 @@ def record(repo, recipient, sender, content, recipient_id="",
                   if is_broadcast else
                   resolve_recipient(repo, recipient))
     slug = resolution["matched"] or ""
+    if wants_vc_reminder and not is_broadcast and not (
+            recipient_id or slug):
+        question = "宛先が特定できなかった。誰宛てのリマインド？"
+        return {
+            "id": "", "recorded": False, "duplicate": False,
+            "needs_clarification": True,
+            "clarification_reason": "ambiguous_recipient",
+            "clarification_question": question,
+            "ack_text": question,
+            "recipient": recipient, "sender": sender,
+            "content": content, "broadcast": False,
+            "kind": "vc_reminder",
+            "reminder_start": window["start"],
+            "reminder_end": window["end"],
+            "publish_paths": [],
+        }
 
     key = source_message_id or "|".join(
         [sender_id or sender, recipient_id or slug or recipient,
@@ -317,11 +693,20 @@ def record(repo, recipient, sender, content, recipient_id="",
                 "recipient_slug": entry["slug"],
                 "recipient_resolved": bool(entry["slug"]),
                 "ambiguous": resolution["ambiguous"],
-                "broadcast": entry["kind"] == "broadcast",
+                "broadcast": entry["kind"] in (
+                    "broadcast", "vc_reminder")
+                and entry["recipient"] == "みんな",
                 "kind": entry["kind"],
                 "reminder_max": entry["reminder_max"],
                 "reminder_interval_minutes":
                     entry["reminder_interval"],
+                "reminder_start": entry.get("reminder_start") or "",
+                "reminder_end": entry.get("reminder_end") or "",
+                "needs_clarification": False,
+                "ack_text": _record_ack(
+                    entry["recipient"], entry["content"],
+                    entry.get("reminder_start"),
+                    entry.get("reminder_end")),
                 "path": entry["path"],
                 "publish_paths": [],
             }
@@ -336,7 +721,13 @@ def record(repo, recipient, sender, content, recipient_id="",
         "内容: " + content,
         "日時: " + moment.isoformat(timespec="seconds"),
     ]
-    if is_broadcast:
+    if wants_vc_reminder:
+        parts.extend([
+            "種別: vc_reminder",
+            "開始: " + window["start"],
+            "終了: " + window["end"],
+        ])
+    elif is_broadcast:
         parts.extend([
             "種別: broadcast",
             "リマインド上限: %d" % reminder_max,
@@ -354,10 +745,20 @@ def record(repo, recipient, sender, content, recipient_id="",
         "recipient_resolved": bool(slug),
         "ambiguous": resolution["ambiguous"],
         "broadcast": is_broadcast,
-        "kind": "broadcast" if is_broadcast else "personal",
-        "reminder_max": reminder_max if is_broadcast else 0,
-        "reminder_interval_minutes":
-            reminder_interval_minutes if is_broadcast else 0,
+        "kind": ("vc_reminder" if wants_vc_reminder else
+                 "broadcast" if is_broadcast else "personal"),
+        "reminder_max": (reminder_max if is_broadcast
+                         and not wants_vc_reminder else 0),
+        "reminder_interval_minutes": (
+            reminder_interval_minutes if is_broadcast
+            and not wants_vc_reminder else 0),
+        "reminder_start": window["start"] if window else "",
+        "reminder_end": window["end"] if window else "",
+        "needs_clarification": False,
+        "ack_text": _record_ack(
+            recipient, content,
+            window["start"] if window else "",
+            window["end"] if window else ""),
         "path": rel,
         "publish_paths": [rel],
     }
@@ -378,7 +779,7 @@ def pending(repo, author, author_id=""):
     for entry in entries:
         if entry["id"] in delivered_ids:
             continue
-        if entry["kind"] == "broadcast":
+        if entry["kind"] in ("broadcast", "vc_reminder"):
             continue
         if author_id and entry["recipient_id"] == author_id:
             pass
@@ -417,7 +818,7 @@ def delivered(repo, relay_id, delivered_to="", now=None):
                   if item["id"] == relay_id), None)
     if entry is None:
         raise ValueError("unknown dengon id: " + relay_id)
-    if entry["kind"] == "broadcast":
+    if entry["kind"] in ("broadcast", "vc_reminder"):
         raise ValueError(
             "broadcast relay uses broadcast_notified, not delivered")
     line = "- 配送済: 伝言ID: %s / 配送日時: %s" % (
@@ -563,6 +964,408 @@ def broadcast_audience(repo, snapshot="", now=None):
     }
 
 
+
+def _snapshot_data(repo, snapshot=""):
+    path = _latest_snapshot(repo, snapshot)
+    if not path:
+        return "", {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return path, json.load(fh)
+    except (OSError, ValueError):
+        return path, {}
+
+
+def _voice_config(repo):
+    try:
+        with open(os.path.join(
+                repo, "responder", "config.json"),
+                encoding="utf-8") as fh:
+            cfg = (json.load(fh).get("voice_greeting") or {})
+    except (OSError, ValueError):
+        cfg = {}
+    return {
+        "source_id": str(cfg.get("source_channel_id") or ""),
+        "source_name": str(
+            cfg.get("source_channel_name") or "voice-log"),
+        "target_name": str(
+            cfg.get("target_voice_channel_name")
+            or "りびんぐ＆寝室"),
+        "target_channel_id": str(
+            cfg.get("target_channel_id") or VC_TEXT_CHANNEL_ID),
+    }
+
+
+def _voice_events(repo, data, moment):
+    """Target-VC join/leave events from voice-log embeds."""
+    cfg = _voice_config(repo)
+    participants = data.get("voice_participants") or {}
+    authors = {}
+    for msg in data.get("messages") or []:
+        if isinstance(msg, dict) and msg.get("author_id"):
+            authors[str(msg["author_id"])] = msg
+    events = []
+    for msg in data.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        if cfg["source_id"]:
+            if str(msg.get("channel_id") or "") != cfg["source_id"]:
+                continue
+        elif msg.get("channel_name") != cfg["source_name"]:
+            continue
+        for index, embed in enumerate(msg.get("embeds") or []):
+            if not isinstance(embed, dict):
+                continue
+            title = str(embed.get("title") or "").lower()
+            description = str(embed.get("description") or "")
+            target = cfg["target_name"]
+            action = ""
+            if "joined voice" in title and target in description:
+                action = "join"
+            elif "left voice" in title and target in description:
+                action = "leave"
+            elif "changed voice" in title:
+                before = [line for line in description.splitlines()
+                          if "before" in line.lower()]
+                after = [line for line in description.splitlines()
+                         if "after" in line.lower()]
+                if after and target in after[0]:
+                    action = "join"
+                elif before and target in before[0]:
+                    action = "leave"
+            if not action:
+                continue
+            footer = str((embed.get("footer") or {}).get(
+                "text") or "")
+            match = re.search(r"ID:\s*(\d+)|(\d{5,})", footer)
+            if not match:
+                continue
+            participant_id = match.group(1) or match.group(2)
+            at = _parse_moment(
+                embed.get("timestamp") or msg.get("timestamp"))
+            if at is None or at > moment + timedelta(minutes=1):
+                continue
+            info = participants.get(participant_id)
+            if info is None and participant_id in authors:
+                author = authors[participant_id]
+                info = {"name": author.get("author_name", ""),
+                        "bot": bool(author.get("author_bot"))}
+            name = str((embed.get("author") or {}).get("name")
+                       or (info or {}).get("name") or "")
+            name = re.sub(r"#\d{4}$", "", name).strip()
+            events.append({
+                "action": action,
+                "participant_id": participant_id,
+                "participant_name": name,
+                "message_id": str(msg.get("id") or ""),
+                "embed_index": index,
+                "at": at,
+                "bot": (bool(info.get("bot"))
+                        if isinstance(info, dict) else None),
+            })
+    events.sort(key=lambda e: (
+        e["at"], e["message_id"], e["embed_index"]))
+    return events
+
+
+def _active_voice_sessions(repo, data, moment, notifications,
+                           entry):
+    """Current target-VC sessions, incl. marker-backed ones.
+
+    A session is one join until leave/move-away.  Notification
+    markers can restore a session whose join aged out of the
+    snapshot, unless a later leave is visible.
+    """
+    events = _voice_events(repo, data, moment)
+    active = {}
+    last_leave = {}
+    for event in events:
+        pid = event["participant_id"]
+        if event["action"] == "leave":
+            active.pop(pid, None)
+            last_leave[pid] = event["at"]
+            continue
+        active[pid] = {
+            "session_id": "%s-%s" % (
+                event["message_id"], pid),
+            "participant_id": pid,
+            "participant_name": event["participant_name"],
+            "joined_at": event["at"],
+            "bot": event["bot"],
+            "restored": False,
+        }
+    for notice in notifications.get(entry["id"], []):
+        pid = notice.get("participant_id") or ""
+        session_id = notice.get("session_id") or ""
+        if (not pid or not session_id or pid in active
+                or session_id == "zatsudan"):
+            continue
+        notice_at = _parse_moment(notice.get("at"))
+        joined_at = (_parse_moment(notice.get("joined_at"))
+                     or notice_at)
+        if notice_at is None or joined_at is None:
+            continue
+        if last_leave.get(pid) and last_leave[pid] >= joined_at:
+            continue
+        # Only restore recent sessions; an old marker with no
+        # visible join/leave is not proof of connection.
+        if moment - notice_at > timedelta(hours=3):
+            continue
+        audience = notice.get("audience") or ""
+        active[pid] = {
+            "session_id": session_id,
+            "participant_id": pid,
+            "participant_name": audience.split(",")[0],
+            "joined_at": joined_at,
+            "bot": False,
+            "restored": True,
+        }
+    return active
+
+
+
+def _zatsudan_latest_is_same(repo, entry, data, slot):
+    """Latest ざつだん！ message is this relay's reminder?"""
+    messages = [
+        m for m in data.get("messages") or []
+        if isinstance(m, dict)
+        and str(m.get("channel_id") or "") == TEXT_CHANNEL_ID]
+    if not messages:
+        return None
+    latest = max(messages, key=lambda m: (
+        _parse_moment(m.get("timestamp")) or _moment(0),
+        str(m.get("id") or "")))
+    latest_id = str(latest.get("id") or "")
+    # Ledger target IDs are the deterministic notification keys'
+    # hashes, so varied wording still identifies the reminder.
+    try:
+        with open(os.path.join(
+                repo, "responder", "state", "ledger.json"),
+                encoding="utf-8") as fh:
+            posts = json.load(fh).get("posts") or []
+    except (OSError, ValueError):
+        posts = []
+    target_ids = set()
+    for past in range(slot + 1):
+        key = "%s:zatsudan:%d" % (entry["id"], past)
+        target_ids.add("dengon-" + hashlib.sha256(
+            key.encode()).hexdigest()[:20])
+    for post in posts:
+        if (str(post.get("bot_message_id") or "") == latest_id
+                and str(post.get("target_message_id") or "")
+                in target_ids):
+            return latest
+    bot_id = str(data.get("bot_application_id") or "")
+    content = str(latest.get("content") or "")
+    if (latest.get("author_bot")
+            and (not bot_id
+                 or str(latest.get("author_id") or "") == bot_id)
+            and entry["content"] and entry["content"] in content):
+        return latest
+    return None
+
+
+def _record_zatsudan_skip(repo, entry, slot, latest, moment,
+                          notices):
+    key = "%s:zatsudan:%d:skip:%s" % (
+        entry["id"], slot, latest.get("id") or "")
+    if any(n.get("notification_key") == key for n in notices):
+        return {"id": entry["id"], "kind": "vc_reminder",
+                "notification_kind": "channel_reminder_skip",
+                "slot": slot, "latest_message_id":
+                str(latest.get("id") or ""),
+                "notification_key": key, "duplicate": True,
+                "publish_paths": []}
+    line = ("- 見送り: 伝言ID: %s / 回数: %d / 種別: "
+            "channel_reminder_skip / 日時: %s"
+            " / チャンネルID: %s / 対象ID: %s"
+            " / セッションID: zatsudan / 参加種別: channel"
+            " / 通知キー: %s / 直上ID: %s / 対象: ざつだん！" % (
+                entry["id"], slot,
+                moment.isoformat(timespec="seconds"),
+                TEXT_CHANNEL_ID, TEXT_CHANNEL_ID, key,
+                latest.get("id") or ""))
+    rel = _append_line(repo, moment.date(), line)
+    return {"id": entry["id"], "kind": "vc_reminder",
+            "notification_kind": "channel_reminder_skip",
+            "slot": slot, "latest_message_id":
+            str(latest.get("id") or ""),
+            "notification_key": key, "duplicate": False,
+            "path": rel, "publish_paths": [rel]}
+
+def _vc_reminder_due(repo, entry, data, snapshot_path, moment,
+                     notifications):
+    start = _parse_moment(entry.get("reminder_start"))
+    end = _parse_moment(entry.get("reminder_end"))
+    recorded = _parse_moment(entry.get("at"))
+    if start is None or end is None or not start <= moment < end:
+        return [], []
+    notices = notifications.get(entry["id"], [])
+    due = []
+    skipped = []
+    snapshot_rel = (
+        os.path.relpath(snapshot_path, repo).replace(os.sep, "/")
+        if snapshot_path else "")
+
+    # ざつだん！: start, then every two hours inside window.
+    channel_notices = [
+        n for n in notices if n.get("session_id") == "zatsudan"
+        and n.get("kind") == "channel_reminder"]
+    done_slots = {n.get("notification_key") for n in channel_notices}
+    slot = int((moment - start).total_seconds() // 7200)
+    slot_at = start + timedelta(hours=2 * slot)
+    key = "%s:zatsudan:%d" % (entry["id"], slot)
+    latest_same = (
+        _zatsudan_latest_is_same(repo, entry, data, slot)
+        if slot_at < end and key not in done_slots else None)
+    if latest_same is not None:
+        skipped.append({
+            "id": entry["id"], "kind": "vc_reminder",
+            "notification_kind": "channel_reminder_skip",
+            "skipped": True,
+            "skip": _record_zatsudan_skip(
+                repo, entry, slot, latest_same, moment, notices),
+        })
+    elif slot_at < end and key not in done_slots:
+        participant = {"id": TEXT_CHANNEL_ID, "name": "ざつだん！",
+                       "last_seen_at": moment.isoformat(
+                           timespec="seconds")}
+        due.append({
+            "id": entry["id"], "kind": "vc_reminder",
+            "sender": entry["sender"],
+            "sender_id": entry["sender_id"],
+            "recipient": entry["recipient"],
+            "content": entry["content"], "at": entry["at"],
+            "reminder_start": entry["reminder_start"],
+            "reminder_end": entry["reminder_end"],
+            "notification_count": len(channel_notices),
+            "next_notification_count": len(channel_notices) + 1,
+            "notification_kind": "channel_reminder",
+            "reminder_number": slot,
+            "reminder_max": None,
+            "reminder_interval_minutes": 120,
+            "scheduled_at": slot_at.isoformat(timespec="seconds"),
+            "last_notified_at": "",
+            "recommended_channel_id": TEXT_CHANNEL_ID,
+            "participant_id": TEXT_CHANNEL_ID,
+            "participant_name": "ざつだん！",
+            "session_id": "zatsudan",
+            "session_kind": "channel",
+            "joined_at": "",
+            "notification_key": key,
+            "wake_key": key,
+            "target_id": "dengon-" + hashlib.sha256(
+                key.encode()).hexdigest()[:20],
+            "cap_exempt": True, "consecutive_exempt": True,
+            "recommended_reason": "dengon_ack",
+            "recommended_component": "response",
+            "audience": {
+                "snapshot": snapshot_rel,
+                "text_participants": [],
+                "vc_participants": [],
+                "participants": [participant]},
+            "path": entry["path"],
+        })
+
+    sessions = _active_voice_sessions(
+        repo, data, moment, notifications, entry)
+    for session in sessions.values():
+        pid = session["participant_id"]
+        if session.get("bot") is not False:
+            continue
+        if recorded and session["joined_at"] < recorded:
+            continue
+        if entry["recipient"] == "みんな":
+            if entry["sender_id"] and pid == entry["sender_id"]:
+                continue
+        elif entry["recipient_id"]:
+            if pid != entry["recipient_id"]:
+                continue
+        else:
+            slug = resolve_recipient(
+                repo, session["participant_name"])["matched"]
+            if not (entry["slug"] and slug == entry["slug"]) and \
+                    entry["recipient"].lower() != \
+                    session["participant_name"].lower():
+                continue
+        own = [n for n in notices
+               if n.get("participant_id") == pid
+               and n.get("session_id") != "zatsudan"]
+        prior_sessions = {
+            n.get("session_id") for n in own
+            if n.get("session_id") != session["session_id"]}
+        current = [n for n in own
+                   if n.get("session_id") == session["session_id"]]
+        session_kind = (
+            current[0].get("session_kind") if current else
+            "rejoin" if prior_sessions else "first")
+        if session_kind not in ("first", "rejoin"):
+            session_kind = "rejoin" if prior_sessions else "first"
+        reminder_max = 3 if session_kind == "first" else 2
+        interval = 60 if session_kind == "first" else 120
+        count = len(current)
+        reminder_number = count
+        if count and reminder_number >= reminder_max:
+            continue
+        last_at = None
+        if current:
+            last_at = max(
+                (_parse_moment(n.get("at")) for n in current),
+                default=None)
+            if (last_at is None or moment - last_at
+                    < timedelta(minutes=interval)):
+                continue
+        next_count = count + 1
+        key = "%s:%s:%s:%d" % (
+            entry["id"], pid, session["session_id"], next_count)
+        if any(n.get("notification_key") == key for n in notices):
+            continue
+        participant = {
+            "id": pid, "name": session["participant_name"],
+            "last_seen_at": moment.isoformat(timespec="seconds")}
+        due.append({
+            "id": entry["id"], "kind": "vc_reminder",
+            "sender": entry["sender"],
+            "sender_id": entry["sender_id"],
+            "recipient": entry["recipient"],
+            "content": entry["content"], "at": entry["at"],
+            "reminder_start": entry["reminder_start"],
+            "reminder_end": entry["reminder_end"],
+            "notification_count": count,
+            "next_notification_count": next_count,
+            "notification_kind": (
+                "initial" if count == 0 and session_kind == "first"
+                else "rejoin_initial" if count == 0
+                else "reminder"),
+            "reminder_number": reminder_number,
+            "reminder_max": reminder_max,
+            "reminder_interval_minutes": interval,
+            "last_notified_at": (
+                last_at.isoformat(timespec="seconds")
+                if last_at else ""),
+            "recommended_channel_id": VC_TEXT_CHANNEL_ID,
+            "participant_id": pid,
+            "participant_name": session["participant_name"],
+            "session_id": session["session_id"],
+            "session_kind": session_kind,
+            "joined_at": session["joined_at"].isoformat(
+                timespec="seconds"),
+            "notification_key": key,
+            "wake_key": key,
+            "target_id": "dengon-" + hashlib.sha256(
+                key.encode()).hexdigest()[:20],
+            "cap_exempt": True, "consecutive_exempt": True,
+            "recommended_reason": "dengon_ack",
+            "recommended_component": "response",
+            "audience": {
+                "snapshot": snapshot_rel,
+                "text_participants": [],
+                "vc_participants": [participant],
+                "participants": [participant]},
+            "path": entry["path"],
+        })
+    return due, skipped
+
 def broadcast_due(repo, snapshot="", now=None):
     """Broadcast relays whose initial/reminder notice is due.
 
@@ -575,10 +1378,21 @@ def broadcast_due(repo, snapshot="", now=None):
     """
     moment = _moment(now)
     audience = broadcast_audience(repo, snapshot=snapshot, now=moment)
+    snapshot_path, snapshot_data = _snapshot_data(repo, snapshot)
     entries, delivered_ids, notifications = _scan(repo)
     due = []
+    skipped = []
     for entry in entries:
-        if entry["kind"] != "broadcast" or entry["id"] in delivered_ids:
+        if entry["id"] in delivered_ids:
+            continue
+        if entry["kind"] == "vc_reminder":
+            entry_due, entry_skipped = _vc_reminder_due(
+                repo, entry, snapshot_data, snapshot_path,
+                moment, notifications)
+            due.extend(entry_due)
+            skipped.extend(entry_skipped)
+            continue
+        if entry["kind"] != "broadcast":
             continue
         notices = notifications.get(entry["id"], [])
         count = max([item["count"] for item in notices], default=0)
@@ -618,28 +1432,131 @@ def broadcast_due(repo, snapshot="", now=None):
             "recommended_channel_id": (
                 VC_TEXT_CHANNEL_ID if audience["vc_participants"]
                 else TEXT_CHANNEL_ID),
+            "notification_key": "%s:broadcast:%d" % (
+                entry["id"], next_count),
+            "wake_key": "%s:broadcast:%d" % (
+                entry["id"], next_count),
+            "target_id": "dengon-" + hashlib.sha256(
+                ("%s:broadcast:%d" % (
+                    entry["id"], next_count)).encode()
+            ).hexdigest()[:20],
+            "cap_exempt": True, "consecutive_exempt": True,
+            "recommended_reason": "dengon_ack",
+            "recommended_component": "response",
             "audience": audience,
             "path": entry["path"],
         })
-    return {"count": len(due), "due": due, "audience": audience}
+    return {"count": len(due), "due": due,
+            "skipped": skipped, "audience": audience}
 
 
 def broadcast_notified(repo, relay_id, channel_id="", audience="",
-                       now=None):
+                       participant_id="", session_id="",
+                       session_kind="", joined_at="",
+                       notification_key="", now=None):
     """Record one initial/reminder broadcast notification."""
     relay_id = _clean(relay_id, "id", 30)
     channel_id = _clean(channel_id, "channel_id", 30,
                         required=False)
     audience = _clean(audience, "audience", 500, required=False)
+    participant_id = _clean(participant_id, "participant_id", 30,
+                            required=False)
+    session_id = _clean(session_id, "session_id", 100,
+                        required=False)
+    session_kind = _clean(session_kind, "session_kind", 20,
+                          required=False)
+    joined_at = _clean(joined_at, "joined_at", 50,
+                       required=False)
+    notification_key = _clean(
+        notification_key, "notification_key", 200,
+        required=False)
     moment = _moment(now)
     entries, _delivered, notifications = _scan(repo)
     entry = next((item for item in entries
                   if item["id"] == relay_id), None)
     if entry is None:
         raise ValueError("unknown dengon id: " + relay_id)
-    if entry["kind"] != "broadcast":
+    if entry["kind"] not in ("broadcast", "vc_reminder"):
         raise ValueError("not a broadcast relay: " + relay_id)
     notices = notifications.get(relay_id, [])
+    if notification_key and any(
+            item.get("notification_key") == notification_key
+            for item in notices):
+        existing = next(
+            item for item in notices
+            if item.get("notification_key") == notification_key)
+        return {
+            "id": relay_id, "notified": False, "duplicate": True,
+            "finished": False,
+            "notification_count": existing["count"],
+            "notification_kind": existing["kind"],
+            "notification_key": notification_key,
+            "publish_paths": [],
+        }
+    if entry["kind"] == "vc_reminder":
+        if not participant_id or not session_id:
+            raise ValueError(
+                "vc reminder notification requires "
+                "participant_id and session_id")
+        if session_kind not in ("first", "rejoin", "channel"):
+            raise ValueError(
+                "session_kind must be first|rejoin|channel")
+        current = [
+            item for item in notices
+            if item.get("participant_id") == participant_id
+            and item.get("session_id") == session_id]
+        count = len(current)
+        if session_kind == "channel":
+            reminder_max = None
+            kind = "channel_reminder"
+            finished = False
+        else:
+            reminder_max = 3 if session_kind == "first" else 2
+            if count and count - 1 >= reminder_max:
+                return {
+                    "id": relay_id, "notified": False,
+                    "duplicate": True, "finished": True,
+                    "notification_count": count,
+                    "reminder_max": reminder_max,
+                    "publish_paths": [],
+                }
+            kind = ("initial" if count == 0
+                    and session_kind == "first"
+                    else "rejoin_initial" if count == 0
+                    else "reminder")
+            finished = count >= reminder_max
+        next_count = count + 1
+        line = ("- 通知: 伝言ID: %s / 回数: %d / 種別: %s "
+                "/ 日時: %s" % (
+                    relay_id, next_count, kind,
+                    moment.isoformat(timespec="seconds")))
+        if channel_id:
+            line += " / チャンネルID: " + channel_id
+        line += " / 対象ID: " + participant_id
+        line += " / セッションID: " + session_id
+        line += " / 参加種別: " + session_kind
+        if joined_at:
+            line += " / 参加日時: " + joined_at
+        if notification_key:
+            line += " / 通知キー: " + notification_key
+        if audience:
+            line += " / 対象: " + audience
+        rel = _append_line(repo, moment.date(), line)
+        return {
+            "id": relay_id, "notified": True, "duplicate": False,
+            "finished": finished,
+            "notification_count": next_count,
+            "notification_kind": kind,
+            "reminder_number": count,
+            "reminder_max": reminder_max,
+            "participant_id": participant_id,
+            "session_id": session_id,
+            "session_kind": session_kind,
+            "notification_key": notification_key,
+            "last_notified_at": moment.isoformat(
+                timespec="seconds"),
+            "path": rel, "publish_paths": [rel],
+        }
     count = max([item["count"] for item in notices], default=0)
     reminder_max = entry["reminder_max"] or DEFAULT_REMINDER_MAX
     if count > reminder_max:
@@ -690,6 +1607,10 @@ def main(argv=None):
                      default=DEFAULT_REMINDER_MAX)
     rec.add_argument("--reminder-interval-minutes", type=int,
                      default=DEFAULT_REMINDER_INTERVAL_MINUTES)
+    rec.add_argument("--reminder-start", default="")
+    rec.add_argument("--reminder-end", default="")
+    rec.add_argument("--reminder-window", default="")
+    rec.add_argument("--vc-reminder", action="store_true")
     pen = sub.add_parser("pending")
     pen.add_argument("--author", required=True)
     pen.add_argument("--author-id", default="")
@@ -702,6 +1623,11 @@ def main(argv=None):
     notified.add_argument("--id", required=True)
     notified.add_argument("--channel-id", default="")
     notified.add_argument("--audience", default="")
+    notified.add_argument("--participant-id", default="")
+    notified.add_argument("--session-id", default="")
+    notified.add_argument("--session-kind", default="")
+    notified.add_argument("--joined-at", default="")
+    notified.add_argument("--notification-key", default="")
     for item in (rec, pen, dele, due, notified):
         item.add_argument(
             "--repo",
@@ -720,7 +1646,11 @@ def main(argv=None):
                 broadcast=args.broadcast,
                 reminder_max=args.reminder_max,
                 reminder_interval_minutes=
-                args.reminder_interval_minutes)
+                args.reminder_interval_minutes,
+                reminder_start=args.reminder_start,
+                reminder_end=args.reminder_end,
+                reminder_window=args.reminder_window,
+                vc_reminder=args.vc_reminder)
         elif args.command == "pending":
             result = pending(args.repo, args.author,
                              author_id=args.author_id)
@@ -730,7 +1660,12 @@ def main(argv=None):
         elif args.command == "broadcast-notified":
             result = broadcast_notified(
                 args.repo, args.id, channel_id=args.channel_id,
-                audience=args.audience)
+                audience=args.audience,
+                participant_id=args.participant_id,
+                session_id=args.session_id,
+                session_kind=args.session_kind,
+                joined_at=args.joined_at,
+                notification_key=args.notification_key)
         else:
             result = delivered(args.repo, args.id,
                                delivered_to=args.delivered_to)
