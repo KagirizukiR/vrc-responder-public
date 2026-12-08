@@ -116,10 +116,8 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     snapshot retains them (quiet channels/threads).
   * hourly caps (recent/periodic split 2026-12-06 09:13 JST;
     raised 2026-12-07 02:12 JST, あ〜る):
-    recent 30/hour, periodic 20/hour (raised 2026-12-07 21:57
-    JST), combined 40/hour (unchanged). Long-term has no
-    component-specific hourly cap (abolished 2026-12-08 06:08
-    JST, あ〜る) and is bounded only by the combined cap. Caps apply
+    recent+post 30/hour, periodic+longterm 20/hour,
+    combined 50/hour (2026-12-08 10:33 JST, あ〜る). Caps apply
     ONLY to automatic (random) replies, both counting and
     blocking. A mention/response trigger is answered even when
     every random cap is full. What counts is defined by the
@@ -325,9 +323,8 @@ DEFAULT_LIMITS = {
     # Fallbacks only; responder/config.json limits are the source
     # of truth and override these (recent/periodic split
     # 2026-12-06 09:13 JST; caps raised 2026-12-07 02:12 JST,
-    # あ〜る: recent 30/hour, periodic 20/hour (2026-12-07 21:57
-    # JST), combined 40/hour (unchanged; no longterm-specific
-    # cap since 2026-12-08 06:08 JST);
+    # あ〜る: recent+post 30/hour, periodic+longterm 20/hour,
+    # combined 50/hour (2026-12-08 10:33 JST);
     # cooldown remains abolished).
     # Recent window (redesign 2026-12-07 21:54 JST, あ〜る): the
     # 1h-vs-3h diff is abolished; unreplied (ledger-checked)
@@ -745,11 +742,6 @@ def _home_channel_id(msg):
     return components.home_channel_id(msg)
 
 
-def _channel_kind(msg, config_by_id):
-    """Classify an actual posting channel as "text" or "voice"."""
-    return components.channel_kind(msg, config_by_id)
-
-
 def consecutive_channel_states(snapshot, config, limits, now, bot_id,
                                ignore_message_ids=None):
     """11. consecutive-reply state per actual channel.
@@ -770,12 +762,6 @@ def _is_human_message(msg, bot_application_id):
 def _has_required_role(msg, required_role_id):
     """1.22 role extraction (components.has_required_role)."""
     return components.has_required_role(msg, required_role_id)
-
-
-def snapshot_identity(snapshot):
-    """Stable identity for one judge phase's snapshot."""
-    return str(snapshot.get("fetched_at")
-               or snapshot.get("snapshot_id") or "")
 
 
 def recent_metadata_entries(snapshot, config, limits, now,

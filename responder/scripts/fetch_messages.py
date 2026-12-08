@@ -696,10 +696,16 @@ def main():
                 msg["parent_name"] = None
             messages.append(msg)
 
-    target_errors = [e for e in errors
-                     if e.get("scope") == "reply" or (
-                         e.get("channel_id") in target_ids)]
-    if target_errors and len(target_errors) == len(config["channels"]):
+    # All-fail means no reply-scope channel was fetched at all.
+    # Counting errors is wrong: thread-listing failures share the
+    # reply scope, so the error count can exceed (or coincidentally
+    # equal) the configured channel count either way.
+    fetched_ids = {c["id"] for c in fetched_channels
+                   if not c.get("container")}
+    target_plan_ids = {e["id"] for e in plan
+                       if e.get("scope") == "reply"
+                       and not e.get("container")}
+    if target_plan_ids and not (target_plan_ids & fetched_ids):
         print("all target channel fetches failed", file=sys.stderr)
         return 1
 
@@ -845,7 +851,8 @@ def main():
     name = "snapshot-" + now.strftime("%Y%m%d-%H%M%S") + ".json"
     path = os.path.join(args.output_dir, name)
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump(snapshot, fh, ensure_ascii=False, indent=2)
+        json.dump(snapshot, fh, ensure_ascii=False,
+                  separators=(",", ":"))
         fh.write("\n")
     print(f"wrote {path}: {len(messages)} messages, {len(errors)} errors")
     return 0

@@ -26,7 +26,7 @@ import os
 import random
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -379,10 +379,6 @@ def random_gate_choice(rng, pool, probability):
 def seeded_random(seed=None):
     """Create the RNG used by JSON-facing component calls."""
     return random.Random(seed)
-
-
-def utc_now():
-    return datetime.now(timezone.utc)
 
 
 def random_gate_choices(rng, pool, probability, count=1):

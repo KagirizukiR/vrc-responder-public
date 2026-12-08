@@ -199,7 +199,7 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
     """voice-log参加イベントを既存outboxへ挨拶として積む。
 
     投稿自体は通常の responder-post が行う。ここでは上限
-    （component=post: 直近+投稿30/h・合算40/h）を先に確認し、
+    （component=post: 直近+投稿30/h・合算50/h）を先に確認し、
     上限中は古い挨拶を滞留させず積まない。VCは連続制限なし。
     """
     try:

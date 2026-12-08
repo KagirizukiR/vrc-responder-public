@@ -2,7 +2,7 @@
 """Third-structure (B2) mechanical layer for るる.
 
 Implements the mechanical parts of あ〜る's third-structure design
-(DESIGN_B2.md): STB API labels, ledger tags (再返信可/ノート済/
+ STB API labels, ledger tags (再返信可/ノート済/
 再ノート可/投稿済), flag routing, time extraction pools, context
 A/B/C assembly, digest definition, random selection with digest
 resend, restriction checks (consecutive/interval/caps), and the
@@ -169,16 +169,6 @@ def ledger_excluded_ids_b2(ledger, excluded_ids=None):
     return excluded
 
 
-def flag_of(msg, mention_kind_value):
-    """振分コンポーネント flags."""
-    if mention_kind_value == "mention":
-        return "フラグ-メンション"
-    if mention_kind_value in ("reply_to_bot", "reply_to_note",
-                              "reply_to_webhook"):
-        return "フラグ-リプライメンション"
-    return "フラグ-リプライメンションなし"
-
-
 def time_pool(candidates, label, now):
     """時間抽出コンポーネント. candidates=[(ts,msg)] random only.
 
@@ -288,15 +278,6 @@ def build_digest(snapshot_by_id, candidate):
         "messages": ordered,
         "message_ids": [str(m.get("id")) for m in ordered],
     }
-
-
-def random_select_digests(digests, rng, count=1):
-    """ランダムコンポーネント: pick count digests; report rest."""
-    pool = list(digests or [])
-    if not pool:
-        return [], False
-    chosen = rng.sample(pool, min(count, len(pool)))
-    return chosen, len(pool) > len(chosen)
 
 
 def cap_status_b2(counts, limits=None):

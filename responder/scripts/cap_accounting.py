@@ -11,11 +11,9 @@ Rules (spec changes 2026-12-06 03:00 and 03:02 JST, あ〜る;
 recent/periodic split 2026-12-06 09:13 JST):
   * The hourly caps apply ONLY to random (automatic) replies --
     both what is counted and what is blocked. Recent replies are
-    capped at 30/hour, periodic replies at 20/hour (raised 2026-12-07 21:57 JST,
-    あ〜る), and all together at 40/hour (combined unchanged;
-    caps raised 2026-12-07 02:12 JST, あ〜る; long-term replies
-    have no component-specific cap since 2026-12-08 06:08 JST and
-    count only toward the combined cap;
+    capped as groups (2026-12-08 10:33 JST, あ〜る):
+    recent+post 30/hour, periodic+longterm 20/hour, combined
+    safety cap 50/hour;
     config limits.recent_max_posts_per_hour /
     periodic_max_posts_per_hour / combined_max_posts_per_hour).
     Attribution is the ledger post's "component" field ("recent" or
@@ -55,8 +53,8 @@ recent/periodic split 2026-12-06 09:13 JST):
   * Reactions (kind="reaction", spec 2026-12-06 23:49 JST, あ〜る)
     are not replies either: a reaction-only response to an image
     post consumes NOTHING from the recent / periodic / combined
-    caps (30 recent / 20 periodic / 40 combined per hour; no
-    longterm-specific cap).
+    caps (recent+post 30 / periodic+longterm 20 /
+    combined 50 per hour).
     Rationale: a reaction posts no message into the channel
     (no noise, no consecutive-post run, nothing for the crew to
     scroll past), so the flood the caps exist to prevent cannot
@@ -180,17 +178,6 @@ def random_posts_last_hour_by_component(ledger, now):
         counts[post_component(post)] += 1
         counts["total"] += 1
     return counts
-
-
-def component_posts_last_hour(ledger, now, component):
-    """How much of one component's hourly cap is consumed."""
-    return random_posts_last_hour_by_component(
-        ledger, now).get(component, 0)
-
-
-def random_posts_last_hour(ledger, now):
-    """Combined counted random posts in the last hour."""
-    return random_posts_last_hour_by_component(ledger, now)["total"]
 
 
 def last_counted_random_time(ledger):
