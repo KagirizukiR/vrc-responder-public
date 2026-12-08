@@ -55,10 +55,9 @@ over-limit post):
   * a target_message_id already in responder/state/ledger.json is skipped
   * hourly caps and cooldown (recent/periodic split 2026-12-06
     09:13 JST, accounting shared with select_target.py via
-    cap_accounting.py): recent 30/hour, periodic 20/hour,
-    combined 40/hour (raised 2026-12-07 02:12 JST, あ〜る;
-    long-term has no component-specific cap since 2026-12-08
-    06:08 JST and is bounded only by the combined cap), applying ONLY
+    cap_accounting.py): recent+post 30/hour,
+    periodic+longterm 20/hour, combined 50/hour
+    (2026-12-08 10:33 JST, あ〜る), applying ONLY
     to random replies -- counting and
     blocking alike. Attribution is the outbox/ledger "component"
     field; legacy random items without it are periodic-side. What
@@ -154,18 +153,27 @@ def save_json(path, data):
         fh.write("\n")
 
 
-def send_message(token, channel_id, content, target_id=None):
+def send_message(token, channel_id, content, target_id=None,
+                 guild_id=None):
     url = f"{API_BASE}/channels/{channel_id}/messages"
     payload = {
         "content": content,
         "allowed_mentions": {"parse": [], "replied_user": True},
     }
     if target_id:
+        # Mention/response replies must be real Discord replies.
+        # fail_if_not_exists=False silently degraded to a plain
+        # post when the reference was invalid (VC mention
+        # 1579940619126702101指摘); fail instead so the sweep
+        # records/retries rather than posting non-reply form.
         payload["message_reference"] = {
-            "message_id": target_id,
-            "channel_id": channel_id,
-            "fail_if_not_exists": False,
+            "type": 0,
+            "message_id": str(target_id),
+            "channel_id": str(channel_id),
+            "fail_if_not_exists": True,
         }
+        if guild_id:
+            payload["message_reference"]["guild_id"] = str(guild_id)
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -178,11 +186,21 @@ def send_message(token, channel_id, content, target_id=None):
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         body = json.loads(resp.read().decode("utf-8"))
+    if target_id:
+        ref = body.get("message_reference") or {}
+        referenced = body.get("referenced_message") or {}
+        if str(ref.get("message_id") or referenced.get("id")
+               or "") != str(target_id):
+            raise RuntimeError(
+                "Discord reply reference missing in response: "
+                f"target={target_id} bot={body.get('id')}")
     return str(body["id"])
 
 
-def send_reply(token, channel_id, target_id, content):
-    return send_message(token, channel_id, content, target_id)
+def send_reply(token, channel_id, target_id, content,
+               guild_id=None):
+    return send_message(token, channel_id, content, target_id,
+                        guild_id=guild_id)
 
 
 def add_reaction(token, channel_id, message_id, emoji):
@@ -321,6 +339,19 @@ def main():
     parser.add_argument("--now", default=None,
                         help="override current time (ISO-8601, tests only)")
     args = parser.parse_args()
+    if args.dry_run and (
+            os.path.abspath(args.ledger)
+            == os.path.abspath(DEFAULT_LEDGER)
+            or os.path.abspath(args.archive_dir)
+            == os.path.abspath(DEFAULT_ARCHIVE_DIR)):
+        # A dry run still records into the ledger it is given and
+        # archives outbox files; against the real ledger that
+        # would mark targets replied and consume cap. Tests pass
+        # explicit temp paths.
+        print("ERROR: --dry-run requires explicit --ledger and "
+              "--archive-dir outside the real state",
+              file=sys.stderr)
+        return 2
 
     token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
     if not token and not args.dry_run:
@@ -728,7 +759,9 @@ def main():
             else:
                 try:
                     bot_message_id = send_reply(
-                        token, channel_id, target, content)
+                        token, channel_id, target, content,
+                        guild_id=item.get("guild_id")
+                        or config.get("guild_id"))
                 except urllib.error.HTTPError as exc:
                     detail = http_error_detail(exc)
                     if ("REPLIES_CANNOT_REPLY_TO_SYSTEM_MESSAGE"
@@ -837,6 +870,10 @@ def main():
                if forward_to else {}),
         })
         changed = True
+        # Persist per post, before archiving: a crash later in the
+        # sweep must not leave a posted reply with no ledger record
+        # (the next sweep would post it again).
+        save_json(args.ledger, ledger)
         os.makedirs(args.archive_dir, exist_ok=True)
         dest = os.path.join(args.archive_dir, os.path.basename(path))
         os.replace(path, dest)
