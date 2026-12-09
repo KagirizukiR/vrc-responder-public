@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""返信済台帳復活モジュール (B2): daily 00:15 mechanical scan.
-
-Lists replied targets older than 7 days that could be re-replied
-to. Tagging (タグ:再返信可) is an LLM judgment (極端に面白い/
-慎重判断) done by the waking worker; --tag ID applies it.
-"""
 import argparse
 import json
 import os
@@ -13,7 +7,6 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import third_structure  # noqa: E402
-
 
 def main():
     ap = argparse.ArgumentParser()
@@ -53,7 +46,6 @@ def main():
     print(json.dumps({"candidates": candidates},
                      ensure_ascii=False))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
