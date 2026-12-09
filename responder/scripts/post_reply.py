@@ -608,6 +608,13 @@ def _main_locked():
            f"({trailing} trailing bot posts); "
            f"will retry on a later sweep")
         continue
+    if kind=="reply" and token and not args.dry_run and not revival:
+      try:existing=find_existing_post(token,str(item.get("forward_to_channel_id") or channel_id),config.get("bot_application_id"),target,content)
+      except Exception:existing=""
+      if existing:
+        ledger["posts"].append({"posted_at":now.isoformat(),"kind":kind,"dedupe_key":key,"channel_id":channel_id,"target_message_id":target,"bot_message_id":existing,"reason":item.get("reason",""),"component":item.get("component",""),"resend":False,"dry_run":False,"recovered_existing":True,"exempt_kind":item.get("exempt_kind")})
+        if target not in replied:ledger["replied_message_ids"].append(target);replied.add(target)
+        intents[key]=None;posted_keys.add(key);changed=True;archive_file(args.archive_dir);print("already posted on Discord",target);continue
     fallback = ""
     posted_channel = channel_id
     forward_to = str(item.get("forward_to_channel_id") or "")
