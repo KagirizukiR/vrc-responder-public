@@ -9,65 +9,24 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 
-def _load_cap_accounting():
-    sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "cap_accounting.py")
-    if os.path.exists(sibling):
-        path = sibling
-    else:
-        repo = os.environ.get(
-            "RESPONDER_REPO",
-            os.path.expanduser("~/workspace/vrc-news-discord"))
-        path = os.path.join(repo, "responder", "scripts",
-                            "cap_accounting.py")
-    spec = importlib.util.spec_from_file_location(
-        "cap_accounting", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+def _load_sibling(name):
+    here=os.path.dirname(os.path.abspath(__file__))
+    path=os.path.join(here,name+".py")
+    if not os.path.exists(path):
+        repo=os.environ.get("RESPONDER_REPO",os.path.expanduser("~/workspace/vrc-news-discord"))
+        path=os.path.join(repo,"responder","scripts",name+".py")
+    spec=importlib.util.spec_from_file_location(name,path)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module
-
-cap_accounting = _load_cap_accounting()
-
-def _load_components():
-    sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "components.py")
-    if os.path.exists(sibling):
-        path = sibling
-    else:
-        repo = os.environ.get(
-            "RESPONDER_REPO",
-            os.path.expanduser("~/workspace/vrc-news-discord"))
-        path = os.path.join(repo, "responder", "scripts",
-                            "components.py")
-    spec = importlib.util.spec_from_file_location("components", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-components = _load_components()
+cap_accounting=_load_sibling("cap_accounting")
+components=_load_sibling("components")
+voluntary_action=_load_sibling("voluntary_action")
 try:
     import third_structure
 except ImportError:
     third_structure = None
 
-DEFAULT_LIMITS = {
-    "recent_window_hours": 3,
-    "recent_max_simultaneous_replies": 3,
-    "recent_max_posts_per_hour": 30,
-    "periodic_max_posts_per_hour": 20,
-    "longterm_band_edges_hours": [168, 720, 2160, 4320, 8760, 26280, 43800, 87600],
-    "recent_post_max_per_hour": 30,
-    "periodic_longterm_max_per_hour": 20,
-    "interval_seconds": 0,
-    "combined_max_posts_per_hour": 50,
-    "cooldown_minutes": 0,
-    "periodic_min_age_hours": 3,
-    "periodic_band_edges_hours": [3, 6, 12, 24, 72, 168],
-    "random_probability": 1.0,
-    "max_consecutive_text_replies": 2,
-    "periodic_min_interval_minutes": 10,
-    "longterm_min_interval_minutes": 30,
-}
+DEFAULT_LIMITS={"recent_window_hours":3,"recent_max_simultaneous_replies":3,"recent_max_posts_per_hour":30,"periodic_max_posts_per_hour":20,"longterm_band_edges_hours":[168,720,2160,4320,8760,26280,43800,87600],"recent_post_max_per_hour":30,"periodic_longterm_max_per_hour":20,"interval_seconds":0,"combined_max_posts_per_hour":50,"cooldown_minutes":0,"periodic_min_age_hours":3,"periodic_band_edges_hours":[3,6,12,24,72,168],"random_probability":1.0,"max_consecutive_text_replies":2,"periodic_min_interval_minutes":10,"longterm_min_interval_minutes":30}
 
 STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
 
@@ -450,11 +409,13 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         home_id = msg.get("parent_id") if msg.get("is_thread") \
             else msg.get("channel_id")
         scope = msg.get("scope")
+        action_route = voluntary_action.route(
+            msg.get("content"), dengon_flags(msg))
         dengon_ack = (
             kind is None
             and str(home_id) in target_channels
             and (scope is None or scope == "reply")
-            and is_dengon_candidate(msg))
+            and action_route.get("requested"))
         if kind is None and not dengon_ack and not _has_required_role(
                 msg, required_role_id):
             continue
@@ -490,7 +451,9 @@ def collect_candidates(snapshot, ledger, config, limits, now,
                     and ts < empty_content_cutoff):
                 continue
         if kind is not None or dengon_ack:
-            kinds[str(msg.get("id"))] = kind or "dengon_ack"
+            kinds[str(msg.get("id"))] = kind or (
+                "dengon_ack" if is_dengon_candidate(msg)
+                else "action_request")
             candidates.append((ts, msg))
             continue
         home_id = msg.get("parent_id") if msg.get("is_thread") \
@@ -729,27 +692,33 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if selection_mode not in ("periodic", "longterm"):
         dengons = sorted(
             ((ts, msg) for ts, msg in candidates
-             if kinds.get(str(msg.get("id"))) == "dengon_ack"),
+             if kinds.get(str(msg.get("id"))) in (
+                 "dengon_ack", "action_request")),
             key=lambda p: (p[0], str(p[1].get("id"))))
         if dengons:
             ts, chosen = dengons[0]
             target, ctx = with_context(snapshot_by_id, chosen)
             annotate_forward_target(target, config)
             target["component"] = "response"
-            target["dengon_ack"] = True
+            target["dengon_ack"] = (
+                kinds[str(chosen.get("id"))] == "dengon_ack")
             target["dengon_flags"] = dengon_flags(chosen)
+            target["voluntary_action"] = voluntary_action.route(
+                chosen.get("content"), target["dengon_flags"])
             return result(
-                "reply", "dengon_ack", component="response",
+                "reply", kinds[str(chosen.get("id"))],
+                component="response",
                 stage_hours=_stage_of(ts, stages, now),
                 target=target, context=ctx,
-                mention_kind_value="dengon_ack",
+                mention_kind_value=kinds[str(chosen.get("id"))],
                 dengon_flag_ids=target["dengon_flags"],
                 suppress_forward_fallback=bool(
                     target.get("forward_to_channel_id")))
 
     mentions = sorted(
         ((ts, msg) for ts, msg in candidates
-         if kinds.get(str(msg.get("id"))) != "dengon_ack"
+         if kinds.get(str(msg.get("id"))) not in (
+             "dengon_ack", "action_request")
          and str(msg.get("id")) in kinds),
         key=lambda p: (p[0], str(p[1].get("id"))))
     if mentions and selection_mode not in ("periodic", "longterm"):
@@ -776,6 +745,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
             or kind == "reply_to_webhook")
         content_less = is_content_less(chosen)
         target["dengon_flags"] = dengon_flags(chosen)
+        target["voluntary_action"] = voluntary_action.route(
+            chosen.get("content"), target["dengon_flags"])
         return result(
             "reply", "mention", component="response",
             stage_hours=_stage_of(ts, stages, now), target=target,
