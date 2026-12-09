@@ -1,25 +1,10 @@
 #!/usr/bin/env python3
-"""Reusable mechanical components for the Discord bunshin responder.
+"""Reusable mechanical components for the bunshin responder.
 
-This module is the code-side boundary for the component design in
-MODULES.md.  It is deliberately not an API server: the practical API
-is a set of small Python functions plus ``component_api.py``, whose
-JSON-in/JSON-out CLI makes each component callable and testable on
-its own.
-
-Design rules for this layer:
-
-* Pure by default.  Functions here do not read files, write files,
-  call the network, or consult credentials.  Stateful adapters live
-  in ``component_api.py`` and name their side effects explicitly.
-* Message text is not needed by the extraction/selection primitives.
-  ``metadata_projection`` is the 1.1 boundary: callers can pass the
-  result around without accidentally carrying message bodies.
-* Existing scripts delegate to these primitives instead of keeping
-  private copies of the same rule.  In particular select_target.py
-  uses this module for human/role extraction, ledger exclusion,
-  recent window pool, periodic age bands, consecutive state, and the
-  random gate/choice.
+Pure by default (no file/network/credential access); stateful
+adapters live in component_api.py. metadata_projection is the 1.1
+boundary: results carry no message bodies. Existing scripts
+delegate here instead of keeping private copies of a rule.
 """
 
 import os
@@ -207,81 +192,46 @@ def recent_pool(candidates, window_hours, now):
     return [msg for _ts, msg in pool]
 
 
-def periodic_band_pool(candidates, edges, now):
-    """Periodic age-band pool.
+def _band_pool(candidates, edges, now, closed_end):
+    """Youngest non-empty age band/stage, oldest-first within it.
 
-    ``candidates`` is an iterable of ``(timestamp, message)`` pairs.
-    Bands are age intervals [edges[i], edges[i+1]) plus the final
-    closed band.  The youngest non-empty band is the only pool and
-    its queue is oldest-first.  Returns ``(upper_edge, queue)`` or
-    ``None``.
+    Bands are [edges[i], edges[i+1]); the final band is open-ended
+    unless closed_end (periodic: age >= edges[-1] is longterm's).
+    Returns (band_edge, queue) or None; periodic reports the upper
+    edge, longterm the stage start.
     """
     edges = [float(edge) for edge in (edges or [])]
-    if len(edges) < 2:
+    if len(edges) < (2 if closed_end else 1):
         return None
     now = parse_ts(now)
     by_band = {}
     for ts, msg in candidates or []:
         ts = parse_ts(ts)
-        age_hours = (now - ts).total_seconds() / 3600.0
-        # 最終辺（168h）ちょうどは長期側。定期は [edges[0], edges[-1])。
-        if age_hours < edges[0] or age_hours >= edges[-1]:
+        age = (now - ts).total_seconds() / 3600.0
+        if age < edges[0] or (closed_end and age >= edges[-1]):
             continue
-        band = len(edges) - 2
-        for i in range(len(edges) - 1):
-            if edges[i] <= age_hours < edges[i + 1]:
-                band = i
-                break
+        band = next((i for i in range(len(edges) - 1)
+                     if edges[i] <= age < edges[i + 1]),
+                    len(edges) - 2 if closed_end else len(edges) - 1)
         by_band.setdefault(band, []).append((ts, msg))
     if not by_band:
         return None
     band = min(by_band)
-    queue = sorted(
-        by_band[band],
-        key=lambda pair: (pair[0], _message_id(pair[1])))
-    upper = edges[band + 1]
-    if upper.is_integer():
-        upper = int(upper)
-    return upper, queue
+    queue = sorted(by_band[band],
+                   key=lambda pair: (pair[0], _message_id(pair[1])))
+    edge = edges[band + 1] if closed_end else edges[band]
+    return (int(edge) if edge.is_integer() else edge), queue
+
+
+def periodic_band_pool(candidates, edges, now):
+    """Periodic pool: youngest non-empty band in [edges[0], edges[-1])."""
+    return _band_pool(candidates, edges, now, closed_end=True)
 
 
 def longterm_band_pool(candidates, edges, now):
-    """Long-term stage pool (長期コンポーネント, 2026-12-07 21:57 JST).
-
-    ``edges`` are stage START ages in hours (default
-    [168, 720, 2160, 4320, 8760] = 1週間/1カ月/3カ月/6カ月/1年).
-    Stages are [edges[i], edges[i+1]) plus the final open-ended
-    stage [edges[-1], infinity). The youngest non-empty stage is
-    the only pool, oldest-first within it (same principle as the
-    periodic bands). Returns ``(stage_start_hours, queue)`` or
-    ``None``.
-    """
-    edges = [float(edge) for edge in (edges or [])]
-    if not edges:
-        return None
-    now = parse_ts(now)
-    by_stage = {}
-    for ts, msg in candidates or []:
-        ts = parse_ts(ts)
-        age_hours = (now - ts).total_seconds() / 3600.0
-        if age_hours < edges[0]:
-            continue
-        stage = len(edges) - 1
-        for i in range(len(edges) - 1):
-            if edges[i] <= age_hours < edges[i + 1]:
-                stage = i
-                break
-        by_stage.setdefault(stage, []).append((ts, msg))
-    if not by_stage:
-        return None
-    stage = min(by_stage)
-    queue = sorted(
-        by_stage[stage],
-        key=lambda pair: (pair[0], _message_id(pair[1])))
-    start = edges[stage]
-    if start.is_integer():
-        start = int(start)
-    return start, queue
+    """Long-term pool: youngest non-empty stage from edges[0] up
+    (default [168,720,2160,4320,8760]h = 1週間/1カ月/3カ月/6カ月/1年)."""
+    return _band_pool(candidates, edges, now, closed_end=False)
 
 
 def home_channel_id(message):

@@ -25,7 +25,7 @@ TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
                # 日記！ forwarded reply landing channel (spec
                # 2026-12-07 03:29 JST): the woken judge must queue
                # the reply via make_outbox --forward-to-channel-id.
-               "forward_to_channel_id")
+               "forward_to_channel_id", "component")
 
 
 def run_selection(snapshot, ledger, config, mode):
@@ -84,6 +84,10 @@ def decision_record(snapshot, result, fallback_allowed=True,
                     dengon_due=None):
     targets = result.get("targets") or (
         [result["target"]] if result.get("target") else [])
+    # Wake aggregation cap: random targets max 3/wake;
+    # response triggers are single + immediate by construction.
+    if result.get("component") != "response":
+        targets = targets[:3]
     brief_targets = [
         {k: t.get(k) for k in TARGET_KEYS} for t in targets]
     fallback = bool(result.get("fallback_post")) and fallback_allowed
@@ -100,6 +104,7 @@ def decision_record(snapshot, result, fallback_allowed=True,
         "transfer_required": bool(result.get("transfer_required")),
         "suppress_forward_fallback": bool(
             result.get("suppress_forward_fallback")),
+        "worker_contract": result.get("worker_contract"),
         "cap_counts": result.get("cap_counts"),
         "recent": result.get("recent"),
         # B2: 候補なし→APIラベル「投稿」をDBSへ。調停により

@@ -1,58 +1,15 @@
 #!/usr/bin/env python3
-"""伝言モジュール (message relay) for reply/response workers.
+"""伝言モジュール (MODULES.md, 2026-12-08 あ〜る指示).
 
-Spec: MODULES.md 伝言モジュール
-(2026-12-08 07:57 JST, あ〜る指示).  When someone says
-something with relay intent (「○○に伝えて」「○○が来たら
-言っておいて」等) during reply/response judgment, the worker
-saves the message here; when the addressee next speaks (reply
-candidate / response trigger), the worker checks for pending
-relays and passes it on naturally (「○○がこう言ってたよ〜」).
-
-Mechanical boundary (this script):
-  record(recipient, sender, content, ...)
-      Append the relay to the knowledge module's 伝言 component
-      (responder/knowledge/dengon/YYYY-MM-DD.md) with addressee,
-      sender, content and timestamp.  The addressee name is
-      resolved against the permanent module's crew components
-      (filename slug / profile heading / 呼び名) by exact match;
-      an ambiguous or unknown name is stored unresolved and is
-      never force-delivered to a guessed person.
-  pending(author, author_id)
-      List undelivered relays addressed to this author.  Match
-      is by Discord author ID, by resolved crew slug, or by
-      exact addressee-name equality -- never by fuzzy guessing.
-  delivered(id)
-      Append a delivery marker so the same relay is never
-      passed on twice.  Markers live in the knowledge store's
-      day file even when the relay entry itself has rotated to
-      the log module, so old relays stay deliverable exactly
-      once.
-
-Intent detection and the natural wording (both the receipt
-acknowledgement and the relay itself) are LLM work and stay in
-the worker instructions.  A relay request is not a judgment
-rejection target: it is saved and acknowledged in place.
-
-Broadcast relays (2026-12-08 08:06 JST, あ〜る指示): a relay
-addressed to 「みんな」 is announced first in text (the VC text
-chat when recent VC joiners are visible, otherwise ざつだん！),
-then reminded 2-3 times at 1-2 hour intervals for people who
-joined VC or recently took part in chat that day.  Notification
-count and last-notification time are recorded; wording is varied
-naturally by the worker, never mechanically repeated.
-
-CLI:
-  dengon.py record --recipient NAME --sender NAME --content TEXT
-      [--recipient-id ID] [--sender-id ID]
-      [--source-message-id ID] [--broadcast]
-      [--reminder-max 2|3] [--reminder-interval-minutes 60..120]
-      [--component recent|periodic|longterm|response]
-  dengon.py pending --author NAME [--author-id ID]
-  dengon.py delivered --id ID [--delivered-to NAME]
-  dengon.py broadcast-due [--snapshot PATH]
-  dengon.py broadcast-notified --id ID [--channel-id ID]
-      [--audience TEXT]
+record/pending/delivered/broadcast-due/broadcast-notified over
+responder/knowledge/dengon/*.md. Addressee resolution is exact
+match against permanent crew profiles; ambiguous/unknown is stored
+unresolved, never guessed. Intent detection and natural wording
+are LLM work. ack_text is mechanically generated ONLY when the
+addressee is unique (broadcast / resolved slug / recipient_id)
+and any reminder window parsed; otherwise ack_text="" and
+ack_mechanical=False so the LLM asks/phrases it.
+CLI: dengon.py record|pending|delivered|broadcast-due|broadcast-notified
 """
 
 import argparse
@@ -118,10 +75,6 @@ def _clean(value, field, limit, required=True):
         value = ""
     if not isinstance(value, str):
         raise ValueError(field + " must be a string")
-    # One physical line per field: a recorded entry must not be
-    # able to forge further dengon entries or delivery markers.
-    # The " / " separator is also flattened so field parsing
-    # stays unambiguous.
     value = re.sub(r"\s+", " ", value).strip()
     value = value.replace(" / ", "／")
     if required and not value:
@@ -250,9 +203,6 @@ def _parse_time_expr(text, now, base_date=None):
         except ValueError:
             return {"ok": False, "reason": "invalid_time",
                     "text": raw}
-        # A month/day already past with no year usually means
-        # next year only at year boundary; otherwise ask back
-        # through the past-start check instead of guessing.
         explicit_date = True
     else:
         for word, offset in (("明後日", 2), ("明日", 1),
@@ -337,8 +287,6 @@ def parse_reminder_window(start_text="", end_text="",
             start_text = start_text or "今から"
             end_text = end_text or now_range.group(1)
         matches = list(_TIME_EXPR_RE.finditer(window_text))
-        # Prefer the pair joined by から/〜/-; this keeps other
-        # times in the sentence from becoming the window.
         pair = None
         for first, second in zip(matches, matches[1:]):
             between = window_text[first.end():second.start()]
@@ -350,8 +298,6 @@ def parse_reminder_window(start_text="", end_text="",
         if pair is not None:
             start_text = start_text or pair[0].group(0)
             end_text = end_text or pair[1].group(0)
-            # 「21時から2時間まで」: bare duration after から is
-            # a length from the start, not a clock time.
             tail = window_text[pair[1].end():pair[1].end() + 4]
             if (not end_text.endswith("後")
                     and _relative_delta(end_text) is not None
@@ -385,7 +331,6 @@ def parse_reminder_window(start_text="", end_text="",
                 "reason": reason,
                 "clarification_question":
                     _window_clarification(reason)}
-    # End inherits the start's date when it only names a clock.
     base_date = (start["moment"].date()
                  if not start.get("relative") else None)
     end = _parse_time_expr(end_text, moment, base_date=base_date)
@@ -400,7 +345,6 @@ def parse_reminder_window(start_text="", end_text="",
         end_at = start_at + _relative_delta(end_text)
     elif (end.get("relative") and not start.get("relative")
             and start_at > moment + timedelta(minutes=1)):
-        # 「21時から2時間後まで」 can count from now or start.
         duration_end = start_at + _relative_delta(end_text)
         if duration_end != end_at and end_at > start_at:
             reason = "relative_end"
@@ -411,17 +355,12 @@ def parse_reminder_window(start_text="", end_text="",
         if end_at <= start_at:
             end_at = duration_end
     if not start.get("explicit_meridiem"):
-        # A bare end can be resolved by an unambiguous start
-        # (21時から1時まで), but a bare start cannot.
         reason = "ambiguous_meridiem"
         return {"ok": False, "needs_clarification": True,
                 "reason": reason,
                 "clarification_question":
                     _window_clarification(reason)}
     if not end.get("explicit_meridiem"):
-        # Try the other meridiem only when it makes a same-day
-        # end after the start; otherwise overnight rule below
-        # resolves 21時から1時まで to 01:00 next day.
         alt = end_at + timedelta(hours=12)
         if start_at < alt <= start_at + timedelta(hours=12):
             end_at = alt
@@ -585,14 +524,18 @@ def _append_line(repo, day, line):
     return rel.replace(os.sep, "/")
 
 
-def _record_ack(recipient, content, start="", end=""):
+def _ack_fields(unique, recipient, content, start="", end=""):
+    """Mechanical ack only for a unique addressee (+ parsed time,
+    which callers guarantee by reaching here); else LLM phrases."""
+    if not unique:
+        return {"ack_text": "", "ack_mechanical": False}
     if start and end:
-        return ("了解、%s宛てに%s、VCに来た人へ「%s」って"
+        text = ("了解、%s宛てに%s、VCに来た人へ「%s」って"
                 "リマインドするね" % (
-                    recipient, _format_window(start, end),
-                    content))
-    return "了解、%s宛てに「%s」って伝えるね" % (
-        recipient, content)
+                    recipient, _format_window(start, end), content))
+    else:
+        text = "了解、%s宛てに「%s」って伝えるね" % (recipient, content)
+    return {"ack_text": text, "ack_mechanical": True}
 
 
 def record(repo, recipient, sender, content, recipient_id="",
@@ -640,7 +583,7 @@ def record(repo, recipient, sender, content, recipient_id="",
                 "needs_clarification": True,
                 "clarification_reason": window.get("reason"),
                 "clarification_question": question,
-                "ack_text": question,
+                "ack_text": "", "ack_mechanical": False,
                 "recipient": recipient, "sender": sender,
                 "content": content, "broadcast": is_broadcast,
                 "kind": "vc_reminder", "publish_paths": [],
@@ -667,7 +610,7 @@ def record(repo, recipient, sender, content, recipient_id="",
             "needs_clarification": True,
             "clarification_reason": "ambiguous_recipient",
             "clarification_question": question,
-            "ack_text": question,
+            "ack_text": "", "ack_mechanical": False,
             "recipient": recipient, "sender": sender,
             "content": content, "broadcast": False,
             "kind": "vc_reminder",
@@ -703,7 +646,9 @@ def record(repo, recipient, sender, content, recipient_id="",
                 "reminder_start": entry.get("reminder_start") or "",
                 "reminder_end": entry.get("reminder_end") or "",
                 "needs_clarification": False,
-                "ack_text": _record_ack(
+                **_ack_fields(
+                    bool(entry["slug"] or entry["recipient_id"]
+                         or entry["recipient"] == "みんな"),
                     entry["recipient"], entry["content"],
                     entry.get("reminder_start"),
                     entry.get("reminder_end")),
@@ -755,7 +700,8 @@ def record(repo, recipient, sender, content, recipient_id="",
         "reminder_start": window["start"] if window else "",
         "reminder_end": window["end"] if window else "",
         "needs_clarification": False,
-        "ack_text": _record_ack(
+        **_ack_fields(
+            bool(is_broadcast or slug or recipient_id),
             recipient, content,
             window["start"] if window else "",
             window["end"] if window else ""),
@@ -923,7 +869,6 @@ def broadcast_audience(repo, snapshot="", now=None):
                     or any(word in lowered for word in leave_words)):
                 continue
             mentioned_ids = re.findall(r"<@!?(\d+)>", text)
-            # Carl-bot-style embeds may put the member in author.
             author_names = []
             for embed in message.get("embeds") or []:
                 name = str((embed.get("author") or {}).get(
@@ -945,7 +890,6 @@ def broadcast_audience(repo, snapshot="", now=None):
                         "last_seen_at": at.isoformat(
                             timespec="seconds"),
                     })
-    # Fill VC names from text participants when IDs match.
     for person in vc_people.values():
         match = text_people.get(person["id"])
         if match and not person["name"]:
@@ -1107,8 +1051,6 @@ def _active_voice_sessions(repo, data, moment, notifications,
             continue
         if last_leave.get(pid) and last_leave[pid] >= joined_at:
             continue
-        # Only restore recent sessions; an old marker with no
-        # visible join/leave is not proof of connection.
         if moment - notice_at > timedelta(hours=3):
             continue
         audience = notice.get("audience") or ""
@@ -1136,8 +1078,6 @@ def _zatsudan_latest_is_same(repo, entry, data, slot):
         _parse_moment(m.get("timestamp")) or _moment(0),
         str(m.get("id") or "")))
     latest_id = str(latest.get("id") or "")
-    # Ledger target IDs are the deterministic notification keys'
-    # hashes, so varied wording still identifies the reminder.
     try:
         with open(os.path.join(
                 repo, "responder", "state", "ledger.json"),
@@ -1207,7 +1147,6 @@ def _vc_reminder_due(repo, entry, data, snapshot_path, moment,
         os.path.relpath(snapshot_path, repo).replace(os.sep, "/")
         if snapshot_path else "")
 
-    # ざつだん！: start, then every two hours inside window.
     channel_notices = [
         n for n in notices if n.get("session_id") == "zatsudan"
         and n.get("kind") == "channel_reminder"]

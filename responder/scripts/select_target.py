@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Choose at most one reply target from a snapshot (Muse worker side).
+"""Choose reply targets (random: up to 3/wake; response: 1 immediate) from a snapshot (Muse worker side).
 
 Pure decision logic, no network, no credentials. The worker agent runs
 this, and if a target is chosen, writes the actual reply text itself
@@ -76,8 +76,8 @@ Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
     unchosen or judgment-rejected candidate stays in the recent
     pool until it ages past the window, then resurfaces through
     the periodic bands. One decision picks
-    limits.recent_max_simultaneous_replies targets (default 1,
-    configurable for future expansion), uniformly at random
+    up to 3 targets (wake aggregation, cap-room bounded),
+    uniformly at random
     from the pool. If the pool is empty, or the recent cap is
     full, selection falls back to the periodic component.
   * periodic age bands (corrected spec 2026-12-07 02:16 JST,
@@ -320,95 +320,27 @@ except ImportError:
     third_structure = None
 
 DEFAULT_LIMITS = {
-    # Fallbacks only; responder/config.json limits are the source
-    # of truth and override these (recent/periodic split
-    # 2026-12-06 09:13 JST; caps raised 2026-12-07 02:12 JST,
-    # あ〜る: recent+post 30/hour, periodic+longterm 20/hour,
-    # combined 50/hour (2026-12-08 10:33 JST);
-    # cooldown remains abolished).
-    # Recent window (redesign 2026-12-07 21:54 JST, あ〜る): the
-    # 1h-vs-3h diff is abolished; unreplied (ledger-checked)
-    # candidates younger than this are the recent pool. The
-    # value matches the periodic bands' first edge.
     "recent_window_hours": 3,
-    # Simultaneous recent replies per decision (default 1;
-    # configurable so the count can grow later without a
-    # redesign -- decision targets/contexts are lists).
     "recent_max_simultaneous_replies": 1,
     "recent_max_posts_per_hour": 30,
     "periodic_max_posts_per_hour": 20,
-    # Long-term component (2026-12-07 21:57 JST): stage start
-    # ages 1週間/1カ月/3カ月/6カ月/1年, final stage open-ended.
     "longterm_band_edges_hours": [168, 720, 2160, 4320, 8760, 26280, 43800, 87600],
     "recent_post_max_per_hour": 30,
     "periodic_longterm_max_per_hour": 20,
     "interval_seconds": 0,
     "combined_max_posts_per_hour": 50,
     "cooldown_minutes": 0,
-    # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
-    # あ〜る; first edge 4h -> 3h on 2026-12-07 21:54 JST):
-    # band edges in hours of age. The youngest band with a
-    # candidate is the pool (expanding one band older at a
-    # time); within the band the oldest candidate is picked
-    # first. periodic_min_age_hours is the first edge, kept as a
-    # fallback for deriving the edges when the list is absent.
     "periodic_min_age_hours": 3,
     "periodic_band_edges_hours": [3, 6, 12, 24, 72, 168],
-    # Random gate probability. Set to 1.0 (always passes) on
-    # 2026-12-06 00:06 JST at あ〜る's direction: he does not want
-    # extra randomness; frequency is controlled by the cooldown and
-    # the hourly cap instead. Which recent candidate is picked stays
-    # a uniform random choice from the recent pool (the periodic
-    # pool is a band pool, not a random choice).
     "random_probability": 1.0,
-    # Consecutive-reply limit for text channels (spec 2026-12-06
-    # 06:31 JST, あ〜る): at most two consecutive bot posts; while
-    # a text channel already ends with this many, its random
-    # candidates are excluded. Voice channels are unrestricted.
-    # responder/config.json limits override this fallback.
     "max_consecutive_text_replies": 2,
-    # Component pacing (2026-12-08 10:29 JST, あ〜る指摘):
-    # periodic/longterm run on the 3-minute base, but a component
-    # may not post again until this many minutes after its last
-    # delivered random post. Without it the longterm queue head
-    # (oldest-first) marched through 日記！ every wake and flooded
-    # ざつだん！ with forwarded diary replies ~9 minutes apart.
     "periodic_min_interval_minutes": 10,
     "longterm_min_interval_minutes": 30,
 }
 
-# Stage boundaries (hours). The staged lookback is abolished,
-# but these steps are re-read as the periodic AGE BAND edges
-# (corrected spec 2026-12-07 02:16 JST, あ〜る; first edge back
-# to 3h on 2026-12-07 21:54 JST, matching the recent window):
-# the default band edges are [3, 6, 12, 24, 72, 168] (see
-# periodic_band_edges()). They also remain (a) the candidate
-# eligibility bound -- nothing older than the largest boundary
-# (168h = 7 days) is ever a candidate -- and (b) the stage_hours
-# reporting value for mention decisions and for
-# snapshot_scan.py's index display.
 STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
 
-# 伝言受付の最優先応答 (2026-12-08 08:33 JST, あ〜る): a message
-# that mechanically looks like a relay request (伝言意図) in a reply
-# target channel is treated at response-module priority: it is
-# selected before every other candidate and is exempt from the
-# role filter, the consecutive-reply limit, the hourly caps and
-# the random gate, so the sender always gets an acknowledgement
-# (宛先と内容の復唱) and can tell the relay was understood. The
-# worker LLM makes the final dengon judgement; a false positive
-# is recorded in the rejection ledger so it never re-wakes.
-# Only fresh relays get this treatment (ack is その場で); older
-# ones stay ordinary random candidates for periodic/longterm.
 DENGON_ACK_MAX_AGE_HOURS = 24
-# 2026-12-08 08:44 JST あ〜る指摘で拡張し、08:49 JST 指示で
-# フラグ分類化して大幅拡充: 検出パターンは数多くあるが、LLMを
-# いちいち呼ぶとトークンが洒落にならないため、Git側（機械層）で
-# 引っ掛けるフラグの種類を増やす。フラグは種類ごとに分類し、
-# decision の target.dengon_flags にどのフラグで引っ掛かったかを
-# 残す。LLM判断は引っ掛かったものだけに絞る現行形を維持し、
-# 単独の弱い語（よろしく／寝る／リマインド／連絡して等）では
-# 拾わず、依頼表現・宛先・条件・不在内容との組み合わせで拾う。
 _DENGON_RELAY = (
     r"(?:伝えて|伝達して|取り次いで|中継して|言っておいて|"
     r"言っといて|知らせておいて|知らせといて|教えておいて|"
@@ -416,7 +348,6 @@ _DENGON_RELAY = (
     r"連絡しといて|声を?かけておいて|声を?かけといて|"
     r"回しておいて|流しておいて|渡しておいて|届けておいて|"
     r"アナウンスしておいて)")
-# 第三者への行為であることが語形で分かる依頼（〜てあげて）。
 _DENGON_THIRD_PARTY = (
     r"(?:教えてあげて|知らせてあげて|言ってあげて|"
     r"連絡してあげて|声を?かけてあげて|伝えてあげて)")
@@ -438,8 +369,6 @@ _DENGON_ABSENCE = (
     r"(?:不在|いないこと|ここにいない|ダウン|寝落ち|寝る|"
     r"落ちる|帰れない|帰る|遅れる|遅刻|参加できない|"
     r"行けない|離席|席を外す|オフライン)")
-# よろしく／お願いと組んでも拾う強い不在表現（寝る＋よろしく等の
-# 通常会話は拾わない）。
 _DENGON_ABSENCE_STRONG = (
     r"(?:不在|いないこと|ここにいない|ダウンして|"
     r"参加できない|行けない|遅れる|帰れない)")
@@ -450,33 +379,24 @@ _DENGON_VERB_LOOSE = (
     r"(?:伝えて|知らせて|教えて|言っておいて|言っといて|"
     r"共有して|連絡して|声を?かけて|リマインド)")
 
-# フラグ分類: flag id -> 機械層パターン。
 DENGON_FLAGS = {
-    # 伝達依頼: 伝えて／言っておいて／知らせておいて／
-    # 教えてあげて／声かけてあげて／○○に連絡して 等。
     "relay_request": re.compile(
         _DENGON_RELAY + r"|" + _DENGON_THIRD_PARTY +
         r"|伝言(?:を|があれば)?(?:お願い|頼む|よろしく|預か)" +
         r"|(?:伝言|メッセージ)を(?:渡して|届けて)" +
-        # 宛先明示の連絡・声かけ依頼（自分宛ては直接依頼なので除外）
         r"|(?:^|[、。\s])(?!俺に|私に|僕に|自分に)"
         r"[^、。\s]{1,16}に(?:連絡|声を?かけ)して"),
-    # リマインド依頼: リマインドよろしく／思い出させて／
-    # 忘れないよう伝えて 等。
     "reminder_request": re.compile(
         _DENGON_REMIND +
         r"|忘れないよう.{0,24}(?:伝|言|知らせ|リマインド|"
         r"声を?かけ|教えて)"),
-    # 条件付き宛先: ○○が来たら／会ったら／参加したら＋伝達依頼。
     "conditional_recipient": re.compile(
         _DENGON_CONDITION + r".{0,32}(?:" + _DENGON_RELAY + r"|" +
         _DENGON_THIRD_PARTY + r"|" + _DENGON_VERB_LOOSE + r")"),
-    # みんな宛て: みんなに／全員に／来た人に＋伝達依頼。
     "broadcast_recipient": re.compile(
         _DENGON_BROADCAST + r"に.{0,16}(?:" + _DENGON_RELAY +
         r"|" + _DENGON_THIRD_PARTY + r"|" + _DENGON_VERB_LOOSE +
         r")"),
-    # 不在・予定連絡: ダウンする／いない／遅れる等＋依頼表現。
     "absence_notice": re.compile(
         _DENGON_ABSENCE + r".{0,48}(?:" + _DENGON_RELAY + r"|" +
         _DENGON_REMIND + r")" +
@@ -484,12 +404,10 @@ DENGON_FLAGS = {
         r").{0,48}" + _DENGON_ABSENCE +
         r"|" + _DENGON_ABSENCE_STRONG +
         r".{0,40}(?:よろしく|お願い)"),
-    # るる宛て呼びかけ＋依頼の組み合わせ。
     "ruru_addressed": re.compile(
         r"るる.{0,24}(?:" + _DENGON_RELAY + r"|" +
         _DENGON_THIRD_PARTY + r"|" + _DENGON_REMIND + r"|" +
         _DENGON_KEEP + r"|伝言|" + _DENGON_BROADCAST + r"に)"),
-    # 預かり依頼: 覚えておいて／預かって＋条件・宛先・不在内容。
     "keep_request": re.compile(
         _DENGON_KEEP + r".{0,32}(?:" + _DENGON_CONDITION + r"|" +
         _DENGON_BROADCAST + r"|" + _DENGON_ABSENCE + r")" +
@@ -497,7 +415,6 @@ DENGON_FLAGS = {
         r").{0,32}" + _DENGON_KEEP),
 }
 
-# 後方互換: 全フラグの和集合。
 DENGON_PATTERN = re.compile(
     "|".join("(?:%s)" % pat.pattern
              for pat in DENGON_FLAGS.values()))
@@ -726,9 +643,6 @@ def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
                                notes_webhook_id):
                 to_note = True
     if msg.get("message_type") == 6:
-        # Pin notifications are system messages, never human
-        # speech.  Only a pin of るる's own bot/note post is a
-        # dedicated response trigger; other pins stay excluded.
         if to_bot:
             return "pin_to_bot"
         if to_note:
@@ -825,9 +739,6 @@ def recent_metadata_entries(snapshot, config, limits, now,
             continue
         if not (msg.get("content") or "").strip() \
                 and not has_image_attachment(msg):
-            # Text-less posts stay out of the recent pool,
-            # except image posts (spec 2026-12-06 23:49 JST):
-            # the woken judge views the image before reacting.
             continue
         kind = mention_kind(
             msg, snapshot_by_id, bot_id,
@@ -877,9 +788,6 @@ def collect_candidates(snapshot, ledger, config, limits, now,
     snapshot_by_id = {
         str(m.get("id")): m for m in snapshot.get("messages", [])
     }
-    # Mention-class identities (spec 2026-12-06 03:27): the bot's
-    # own id for reply_to_bot detection, and the notes channel +
-    # webhook ids for reply_to_note detection.
     bot_id = str(config.get("bot_application_id")
                  or snapshot.get("bot_application_id") or "")
     notes_cfg = config.get("notes") or {}
@@ -888,31 +796,18 @@ def collect_candidates(snapshot, ledger, config, limits, now,
     config_by_id = {
         str(c.get("id")): c for c in config.get("channels", [])
     }
-    # Forwarded diary replies landed in ざつだん！ ARE counted in
-    # the trailing run (2026-12-08 10:29 JST, あ〜る指摘: the old
-    # exemption let るる post 3+ in a row in ざつだん！ forever).
-    # Only response-module items (mentions/dengon ack/transfers)
-    # stay exempt, and they never pass through this filter.
-    # ピン反応・VC挨拶は後続通常返信の連続数にも含めない。
     channel_states = consecutive_channel_states(
         snapshot, config, limits, now, bot_id,
         ignore_message_ids=cap_accounting
         .consecutive_exempt_bot_message_ids(ledger))
     kinds = {}
 
-    # 1.3 ledger reference, including the judgment/rejection
-    # loop's per-run exclusion set (rejected candidates are dropped
-    # only for this judge phase, never written to the ledger, and
-    # may resurface in a later poll).
     ledger_excluded = components.ledger_excluded_ids(
         ledger, excluded_ids=excluded_ids)
     rejected_ids = {str(x) for x in (excluded_ids or [])}
     required_role_id = str(
         (config.get("required_role") or {}).get("id") or ""
     )
-    # Eligibility bound: 168h by default; the long-term component
-    # passes max_age_hours=None explicitly via decide() to lift
-    # it (stages[-1] is only the periodic ceiling).
     bound = stages[-1] if max_age_hours is None else max_age_hours
     max_start = (None if bound == float("inf")
                  else now - timedelta(hours=bound))
@@ -925,19 +820,11 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         empty_content_cutoff = None
     candidates = []
     for msg in snapshot.get("messages", []):
-        # 1. Metadata acquisition has already supplied the snapshot
-        # index/flags. Classify response-module triggers from that
-        # metadata so 1.2 can apply only to random candidates.
         kind = mention_kind(
             msg, snapshot_by_id, bot_id, notes_channel_id,
             notes_webhook_id,
             (config.get("response_module") or {}).get(
                 "news_webhook_channel_ids"))
-        # 1.1 Human extraction: Bot/webhook/self posts never become
-        # candidates, including response-module candidates. A human
-        # reply to a webhook passes here and is handled by kind.
-        # A type-6 pin of るる's own post is the sole system-message
-        # exception, and only as its dedicated response trigger.
         pin_trigger = kind in ("pin_to_bot", "pin_to_note")
         if pin_trigger:
             if (msg.get("author_bot") or msg.get("webhook_id")
@@ -946,9 +833,6 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         elif not _is_human_message(
                 msg, config.get("bot_application_id", "")):
             continue
-        # 伝言受付 (dengon ack, 2026-12-08 08:33 JST): a relay-
-        # request look-alike in a reply target channel, at most
-        # DENGON_ACK_MAX_AGE_HOURS old, is response-module class.
         home_id = msg.get("parent_id") if msg.get("is_thread") \
             else msg.get("channel_id")
         scope = msg.get("scope")
@@ -957,24 +841,15 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             and str(home_id) in target_channels
             and (scope is None or scope == "reply")
             and is_dengon_candidate(msg))
-        # 1.2 Role extraction: random candidates only. Mention /
-        # reply triggers from the response module are role-exempt,
-        # and so is a dengon-ack candidate.
         if kind is None and not dengon_ack and not _has_required_role(
                 msg, required_role_id):
             continue
-        # 1.5 Ledger reference: replied/permanently failed targets
-        # drop out. Per-run judgment rejections drop out here too,
-        # without being written to the ledger.
         if str(msg.get("id")) in ledger_excluded:
             continue
         try:
             ts = parse_ts(msg["timestamp"])
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
-        # 応答（メンション系）に年齢上限は無い。168h bound は
-        # ランダム候補のみ。伝言受付は24h以内だけ最優先扱いし、
-        # それより古いものは通常のランダム候補に戻す。
         if dengon_ack and ts < now - timedelta(
                 hours=DENGON_ACK_MAX_AGE_HOURS):
             dengon_ack = False
@@ -994,47 +869,16 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             if ts < now - timedelta(minutes=pin_max_age):
                 continue
         if not (msg.get("content") or "").strip():
-            # Random candidates still need text -- with one
-            # exception (spec 2026-12-06 23:49 JST, あ〜る): an
-            # image-only post is a valid random candidate, because
-            # the judge phase downloads and actually views the
-            # image and can answer with a reaction (which consumes
-            # no reply cap) and/or a text reply. Other text-less
-            # payloads (embed-only, sticker-only) stay excluded
-            # from the random pool. A response-module trigger is
-            # not dropped solely for empty text either: it may
-            # carry attachments/embeds/stickers, and detail shows
-            # that metadata. Empty-content triggers from before
-            # the feedback-intake cutoff are historical backlog
-            # (recorded in the feedback log), not reply candidates,
-            # so enabling this cannot cause a reply flood.
             if kind is None and not has_image_attachment(msg):
                 continue
-            # The backlog cutoff guards response-module triggers
-            # only; a random image candidate's eligibility is set
-            # by the periodic age bands (or the recent diff),
-            # never by this trigger backlog cutoff.
             if (kind is not None and not pin_trigger
                     and empty_content_cutoff is not None
                     and ts < empty_content_cutoff):
                 continue
         if kind is not None or dengon_ack:
-            # Mention candidates (pinged mentions, ping-less
-            # replies to the bot, replies to the bunshin's notes)
-            # come from ANY channel in the snapshot (reply targets
-            # + mention-scan channels), bypassing the role filter
-            # (see docstring). Dengon-ack candidates likewise
-            # bypass the consecutive-reply limit below.
             kinds[str(msg.get("id"))] = kind or "dengon_ack"
             candidates.append((ts, msg))
             continue
-        # Random candidates: reply targets only. Snapshots taken
-        # before scopes existed carry no "scope" field; for those,
-        # membership in the target channel set is the test. Thread
-        # messages (spec 2026-12-06 03:12) belong to their parent
-        # channel for this test: a thread under a reply target
-        # (e.g. under the forum target ラウンジ) is a reply-scope
-        # candidate, a thread anywhere else is not.
         home_id = msg.get("parent_id") if msg.get("is_thread") \
             else msg.get("channel_id")
         if str(home_id) not in target_channels:
@@ -1042,17 +886,6 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         scope = msg.get("scope")
         if scope is not None and scope != "reply":
             continue
-        # Consecutive-reply limit (spec 2026-12-06 06:31 JST):
-        # a text channel already ending with two consecutive bot
-        # posts contributes no random candidates, so periodic
-        # selection falls back to another channel (the voice
-        # channel is never blocked). Mentions returned above and
-        # are exempt.
-        # The limit is judged on the DESTINATION channel: a
-        # forwarded 日記！ reply lands in ざつだん！, so it is
-        # dropped while ざつだん！ ends with the limit of
-        # consecutive bot posts (2026-12-08 10:29 JST, あ〜る;
-        # supersedes the 2026-12-07 03:30 exemption).
         home_cfg = config_by_id.get(str(home_id)) or {}
         dest_id = str(home_cfg.get("reply_via_forward_channel_id")
                       or msg.get("channel_id") or "")
@@ -1213,6 +1046,27 @@ def diversify_queue(queue, ledger, snapshot_by_id):
     return sorted(queue, key=key)
 
 
+WAKE_TARGET_MAX = 3
+WORKER_CONTRACT = {
+    "max_targets": WAKE_TARGET_MAX,
+    "independent_packets": True,
+    "per_target_recheck": ["cap", "consecutive", "claim"],
+    "response_immediate": True,
+}
+
+
+def _wake_targets(queue, component, count, snapshot_by_id, config):
+    """Up to WAKE_TARGET_MAX random targets for one wake."""
+    targets, contexts = [], []
+    for _ts, msg in queue[:max(0, min(WAKE_TARGET_MAX, count))]:
+        target, ctx = with_context(snapshot_by_id, msg)
+        annotate_forward_target(target, config)
+        target["component"] = component
+        targets.append(target)
+        contexts.append(ctx)
+    return targets, contexts
+
+
 def decide(snapshot, ledger, config, now, rng, probability,
            excluded_ids=None, selection_mode="all"):
     limits = dict(DEFAULT_LIMITS)
@@ -1228,7 +1082,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
             limits.get("recent_max_simultaneous_replies", 1))
     except (TypeError, ValueError):
         max_simultaneous = 1
-    max_simultaneous = max(1, max_simultaneous)
+    max_simultaneous = WAKE_TARGET_MAX
 
     cap_counts = cap_accounting.random_posts_last_hour_by_component(
         ledger, now)
@@ -1239,9 +1093,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
         and last_random_time >= now - timedelta(
             minutes=limits["cooldown_minutes"])
     )
-    # 1.3 ledger reference happens inside collect_candidates:
-    # replied/failed ids never reach either pool (the abolished
-    # 1h-vs-3h diff is replaced by this ledger check alone).
     candidates, kinds, snapshot_by_id, stages, _channel_states = \
         collect_candidates(
             snapshot, ledger, config, limits, now,
@@ -1304,6 +1155,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
                 if third_structure and targets else None),
             "remaining_digests": bool(
                 len(random_candidates) > len(targets)),
+            "worker_contract": (WORKER_CONTRACT
+                                if decision == "reply" else None),
             "fallback_post": decision == "none" and reason in (
                 "no_candidates", "no_recent_candidates",
                 "no_periodic_candidates",
@@ -1313,9 +1166,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if not candidates:
         return result("none", "no_candidates")
 
-    # 伝言受付 first of all (2026-12-08 08:33 JST, あ〜る):
-    # before mentions, random candidates, caps and the random
-    # gate, so the acknowledgement never drops. Oldest first.
     if selection_mode not in ("periodic", "longterm"):
         dengons = sorted(
             ((ts, msg) for ts, msg in candidates
@@ -1337,8 +1187,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
                 suppress_forward_fallback=bool(
                     target.get("forward_to_channel_id")))
 
-    # Response module first, regardless of random caps and of how
-    # old the trigger is within the eligible lookback.
     mentions = sorted(
         ((ts, msg) for ts, msg in candidates
          if kinds.get(str(msg.get("id"))) != "dengon_ack"
@@ -1383,14 +1231,16 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if cooldown_active:
         return result("none", "cooldown")
     b2caps = cap_accounting.cap_status_b2(ledger, now, limits)
+    pl_room = min(
+        b2caps["periodic_longterm_cap"]
+        - b2caps["periodic_longterm"],
+        b2caps["combined_cap"] - b2caps["combined"])
     if b2caps["longterm_blocked"] and selection_mode == "longterm":
         return result("none", "hourly_cap", component="longterm")
     if cap_counts["total"] >= limits["combined_max_posts_per_hour"]:
         return result("none", "hourly_cap")
 
     if pool and not b2caps["recent_blocked"]:
-        # Simultaneous count is configurable (default 1) and is
-        # also bounded by the remaining hourly caps.
         count = min(
             max_simultaneous,
             b2caps["recent_post_cap"] - b2caps["recent_post"],
@@ -1434,27 +1284,18 @@ def decide(snapshot, ledger, config, now, rng, probability,
                           stage_hours=stage_start)
         queue = _text_before_vc(
             diversify_queue(queue, ledger, snapshot_by_id), config)
-        # No longterm-specific hourly cap: the combined cap check
-        # above is the only hourly limit for this component.
         if not components.random_gate(
                 rng, limits["random_probability"]):
             return result("none", "random_gate",
                           component="longterm",
                           stage_hours=stage_start)
-        target, ctx = with_context(snapshot_by_id, queue[0][1])
-        annotate_forward_target(target, config)
-        target["component"] = "longterm"
+        targets, contexts = _wake_targets(
+            queue, "longterm", pl_room, snapshot_by_id, config)
         return result(
             "reply", "random", component="longterm",
-            stage_hours=stage_start, target=target, context=ctx)
+            stage_hours=stage_start, targets=targets,
+            contexts=contexts)
 
-    # Periodic age bands (corrected spec 2026-12-07 02:16 JST,
-    # あ〜る; first edge 3h since 2026-12-07 21:54 JST): start
-    # from the youngest band; only when every younger band is
-    # empty does selection expand one band older. Within the
-    # chosen band the OLDEST candidate is picked. The recent
-    # pool (age < window) and the bands (age >= first edge) are
-    # disjoint, so no relabelling guard is needed.
     banded = periodic_band_pool(
         random_candidates, periodic_band_edges(limits), now)
     if banded:
@@ -1475,19 +1316,18 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "random_gate",
                           component="periodic",
                           stage_hours=band_ceiling)
-        target, ctx = with_context(snapshot_by_id, queue[0][1])
-        annotate_forward_target(target, config)
-        target["component"] = "periodic"
+        targets, contexts = _wake_targets(
+            queue, "periodic", pl_room, snapshot_by_id, config)
         return result(
             "reply", "random", component="periodic",
-            stage_hours=band_ceiling, target=target, context=ctx)
+            stage_hours=band_ceiling, targets=targets,
+            contexts=contexts)
 
     if pool:
         return result("none", "hourly_cap", component="recent",
                       stage_hours=recent_window)
     if selection_mode == "periodic":
         return result("none", "no_candidates")
-    # all モード: ちょうど168h以上は長期側で拾う（二重所属回避）。
     staged = longterm_band_pool(
         random_candidates, longterm_band_edges(limits), now)
     if staged and not b2caps["longterm_blocked"]:
@@ -1500,12 +1340,12 @@ def decide(snapshot, ledger, config, now, rng, probability,
         queue = _text_before_vc(
             diversify_queue(queue, ledger, snapshot_by_id), config)
         if components.random_gate(rng, limits["random_probability"]):
-            target, ctx = with_context(snapshot_by_id, queue[0][1])
-            annotate_forward_target(target, config)
-            target["component"] = "longterm"
+            targets, contexts = _wake_targets(
+                queue, "longterm", pl_room, snapshot_by_id, config)
             return result(
                 "reply", "random", component="longterm",
-                stage_hours=stage_start, target=target, context=ctx)
+                stage_hours=stage_start, targets=targets,
+                contexts=contexts)
     return result("none", "no_candidates")
 
 
@@ -1521,9 +1361,6 @@ BRIEF_TARGET_KEYS = (
     "forward_to_channel_id",
     "attachment_count", "embed_count", "sticker_count", "has_poll",
     "component_count",
-    # Image descriptors (url/content_type/filename) are metadata,
-    # not message text, so they survive --brief: the judge needs
-    # them to download and view the image (spec 2026-12-06 23:49).
     "attachments",
 )
 
@@ -1602,7 +1439,6 @@ def main():
         "channels": [],
         "limits": {},
     }
-    # With no explicit config, fall back to the snapshot's channel set.
     if not config.get("channels"):
         seen = []
         for msg in snapshot.get("messages", []):
