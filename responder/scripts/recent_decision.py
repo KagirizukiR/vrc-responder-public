@@ -29,7 +29,6 @@ from datetime import datetime, timezone
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cap_accounting  # noqa: E402
 import components  # noqa: E402
 import dengon  # noqa: E402
 
@@ -198,9 +197,8 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
                           repo=REPO, now=None):
     """voice-log参加イベントを既存outboxへ挨拶として積む。
 
-    投稿自体は通常の responder-post が行う。ここでは上限
-    （component=post: 直近+投稿30/h・合算50/h）を先に確認し、
-    上限中は古い挨拶を滞留させず積まない。VCは連続制限なし。
+    投稿自体は通常の responder-post が行う。VC挨拶はcap・
+    連続制限の対象外で、後続通常返信の数にも含めない。
     """
     try:
         with open(snapshot_path, encoding="utf-8") as fh:
@@ -212,10 +210,6 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
     except (OSError, ValueError):
         return 0
     now = now or datetime.now(timezone.utc)
-    if cap_accounting.cap_status_b2(
-            ledger, now, config.get("limits") or {}).get(
-                "post_blocked"):
-        return 0
     out_dir = os.path.join(repo, "responder", "outbox")
     queued_participants = set()
     if os.path.isdir(out_dir):
@@ -245,6 +239,9 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
             "content": components.voice_greeting_text(event),
             "reason": "random",
             "component": "post",
+            "exempt_kind": "vc_greeting",
+            "cap_exempt": True,
+            "consecutive_exempt": True,
             "created_at": now.isoformat(),
             "vc_participant_id": event["participant_id"],
             "vc_participant_name": event["participant_name"],

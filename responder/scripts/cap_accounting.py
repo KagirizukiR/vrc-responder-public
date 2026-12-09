@@ -76,6 +76,24 @@ def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+EXEMPT_KINDS = ("pin", "vc_greeting")
+
+
+def is_exempt_post(post):
+    """ピン反応・VC挨拶はcapにも連続数にも含めない。"""
+    return bool(
+        post.get("cap_exempt") or post.get("consecutive_exempt")
+        or post.get("exempt_kind") in EXEMPT_KINDS
+        or post.get("vc_participant_id"))
+
+
+def consecutive_exempt_bot_message_ids(ledger):
+    return {
+        str(post.get("bot_message_id"))
+        for post in (ledger or {}).get("posts", [])
+        if is_exempt_post(post) and post.get("bot_message_id")}
+
+
 def duplicate_targets(ledger):
     """Target ids with two or more post records in the ledger."""
     counts = {}
@@ -142,6 +160,8 @@ def counted_random_posts(ledger):
             continue
         if post.get("reason") in ("mention", "transfer",
                                    "dengon_ack"):
+            continue
+        if is_exempt_post(post):
             continue
         if post.get("resend"):
             continue

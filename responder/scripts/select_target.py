@@ -893,8 +893,11 @@ def collect_candidates(snapshot, ledger, config, limits, now,
     # exemption let るる post 3+ in a row in ざつだん！ forever).
     # Only response-module items (mentions/dengon ack/transfers)
     # stay exempt, and they never pass through this filter.
+    # ピン反応・VC挨拶は後続通常返信の連続数にも含めない。
     channel_states = consecutive_channel_states(
-        snapshot, config, limits, now, bot_id)
+        snapshot, config, limits, now, bot_id,
+        ignore_message_ids=cap_accounting
+        .consecutive_exempt_bot_message_ids(ledger))
     kinds = {}
 
     # 1.3 ledger reference, including the judgment/rejection

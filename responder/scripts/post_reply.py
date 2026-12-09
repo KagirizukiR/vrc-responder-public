@@ -260,16 +260,23 @@ def http_error_detail(exc):
     return (detail + " " + text)[:500] if text else detail
 
 
-def trailing_bot_posts(token, channel_id, bot_id, limit=5):
-    """最新メッセージ列の末尾連続bot投稿数（投稿直前再判定用）。"""
+def trailing_bot_posts(token, channel_id, bot_id, limit=20,
+                       ignore_message_ids=None):
+    """最新メッセージ列の末尾連続bot投稿数（投稿直前再判定用）。
+
+    ピン反応・VC挨拶など免除投稿は数えず、その先も見る。
+    """
     url = f"{API_BASE}/channels/{channel_id}/messages?limit={limit}"
     req = urllib.request.Request(url, headers={
         "Authorization": f"Bot {token}",
         "User-Agent": "VRC-Responder/0.1 (GitHub Actions)"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         messages = json.loads(resp.read().decode("utf-8"))
+    ignore = {str(x) for x in (ignore_message_ids or [])}
     trailing = 0
     for msg in messages:  # newest first
+        if str(msg.get("id") or "") in ignore:
+            continue
         author = str((msg.get("author") or {}).get("id") or "")
         if bot_id and author == str(bot_id):
             trailing += 1
@@ -638,7 +645,8 @@ def main():
                 component = item["component"]
             else:
                 component = "periodic"
-        if (kind == "reply"
+        exempt = cap_accounting.is_exempt_post(item)
+        if (kind == "reply" and not exempt
                 and item.get("reason") not in ("mention",
                                                "dengon_ack")
                 and not is_resend):
@@ -700,14 +708,16 @@ def main():
         # になっていた）。
         dest_channel_id = str(
             item.get("forward_to_channel_id") or channel_id)
-        if (kind == "reply"
+        if (kind == "reply" and not exempt
                 and item.get("reason") not in ("mention",
                                                "dengon_ack")
                 and not args.dry_run and token):
             try:
                 trailing = trailing_bot_posts(
                     token, dest_channel_id,
-                    str(config.get("bot_application_id") or ""))
+                    str(config.get("bot_application_id") or ""),
+                    ignore_message_ids=cap_accounting
+                    .consecutive_exempt_bot_message_ids(ledger))
             except Exception as exc:  # noqa: BLE001
                 print(f"WARNING: consecutive recheck failed: {exc}",
                       file=sys.stderr)
@@ -862,7 +872,9 @@ def main():
             **({"fallback": fallback} if fallback else {}),
             **({k: item[k] for k in (
                 "vc_participant_id", "vc_participant_name",
-                "vc_event_message_id", "vc_event_at")
+                "vc_event_message_id", "vc_event_at",
+                "exempt_kind", "cap_exempt",
+                "consecutive_exempt")
                if item.get(k)}),
             **({"forward_to_channel_id": forward_to,
                 "target_channel_id": channel_id}
