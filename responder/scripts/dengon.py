@@ -1358,7 +1358,7 @@ def broadcast_notified(repo, relay_id, channel_id="", audience="",
             finished = False
         else:
             reminder_max = 3 if session_kind == "first" else 2
-            if count and count - 1 >= reminder_max:
+            if count>=reminder_max:
                 return {
                     "id": relay_id, "notified": False,
                     "duplicate": True, "finished": True,

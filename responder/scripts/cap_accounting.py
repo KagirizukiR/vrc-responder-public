@@ -7,7 +7,7 @@ CAP_WINDOW = timedelta(minutes=60)
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
-EXEMPT_KINDS = ("pin", "vc_greeting")
+EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder")
 
 def is_exempt_post(post):
     return bool(
@@ -134,7 +134,6 @@ def cap_status_from_counts(counts, limits=None):
         "recent_post_cap": rp,
         "periodic_longterm": periodic_longterm,
         "periodic_longterm_cap": pl,
-        # 旧キー互換（値は新式）。
         "periodic_recent": periodic_longterm,
         "periodic_recent_cap": pl,
         "combined": total,

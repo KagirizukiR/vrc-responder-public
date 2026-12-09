@@ -205,9 +205,10 @@ def build_digest(snapshot_by_id, candidate):
             hi = nxt_idx + 1 if step < 0 else min(len(chan),
                                                   nxt_idx + 2)
             for msg in chan[lo:hi]:
-                mark(msg, "similar_expansion" if _similar(
-                    edge.get("content"), nxt.get("content"))
-                    else "same_author_expansion")
+                picked[str(msg.get("id"))]=msg
+            mark(nxt,"similar_expansion" if _similar(
+                edge.get("content"),nxt.get("content"))
+                else"same_author_expansion")
             edge = chan[lo] if step < 0 else chan[hi - 1]
     current = candidate
     for _ in range(3):
