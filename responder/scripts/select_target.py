@@ -321,7 +321,7 @@ except ImportError:
 
 DEFAULT_LIMITS = {
     "recent_window_hours": 3,
-    "recent_max_simultaneous_replies": 1,
+    "recent_max_simultaneous_replies": 3,
     "recent_max_posts_per_hour": 30,
     "periodic_max_posts_per_hour": 20,
     "longterm_band_edges_hours": [168, 720, 2160, 4320, 8760, 26280, 43800, 87600],
