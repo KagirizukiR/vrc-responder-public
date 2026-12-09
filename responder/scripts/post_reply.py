@@ -50,10 +50,9 @@ def save_json(path, data):
           [str(x) for x in data.get(k) or []]))
         if merged:
           data[k] = merged
-      # intents are single-writer state: never resurrect cleared ones
       data["posting_intents"] = {
         k: v for k, v in (data.get("posting_intents") or {}).items() if v}
-  if isinstance(data, dict) and "posts" in data:  # ledger prune
+  if isinstance(data, dict) and "posts" in data:
     data["posts"] = data["posts"][-2000:]
     for k in ("failed_posts", "duplicate_incidents"):
       if isinstance(data.get(k), list):
@@ -64,8 +63,18 @@ def save_json(path, data):
     json.dump(data, fh, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     fh.write("\n"); fh.flush(); os.fsync(fh.fileno())
   os.replace(tmp, path)
+def H(token):
+  return {"Authorization": f"Bot {token}", "Content-Type": "application/json", "User-Agent": "VRC-Responder"}
+def send_typing(token, channel_id):
+  try:
+    req = urllib.request.Request(f"{API_BASE}/channels/{channel_id}/typing", data=b"{}", headers=H(token), method="POST")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+      resp.read()
+  except Exception:
+    pass  # typing failure never blocks posting
 def send_message(token, channel_id, content, target_id=None,
         guild_id=None, nonce_key=None):
+  send_typing(token, channel_id)
   url = f"{API_BASE}/channels/{channel_id}/messages"
   payload = {
     "content": content,
@@ -87,11 +96,7 @@ def send_message(token, channel_id, content, target_id=None,
   req = urllib.request.Request(
     url,
     data=json.dumps(payload).encode("utf-8"),
-    headers={
-      "Authorization": f"Bot {token}",
-      "Content-Type": "application/json",
-      "User-Agent": "VRC-Responder",
-    },
+    headers=H(token),
     method="POST",
   )
   with urllib.request.urlopen(req, timeout=30) as resp:
@@ -110,15 +115,13 @@ def send_reply(token, channel_id, target_id, content,
   return send_message(token, channel_id, content, target_id,
             guild_id=guild_id, nonce_key=nonce_key)
 def add_reaction(token, channel_id, message_id, emoji):
+  send_typing(token, channel_id)
   segment = urllib.parse.quote(str(emoji), safe="")
   url = (f"{API_BASE}/channels/{channel_id}/messages/"
      f"{message_id}/reactions/{segment}/@me")
   req = urllib.request.Request(
     url,
-    headers={
-      "Authorization": f"Bot {token}",
-      "User-Agent": "VRC-Responder",
-    },
+    headers=H(token),
     method="PUT",
   )
   with urllib.request.urlopen(req, timeout=30) as resp:
@@ -153,9 +156,7 @@ def http_error_detail(exc):
 def trailing_bot_posts(token, channel_id, bot_id, limit=20,
            ignore_message_ids=None):
   url = f"{API_BASE}/channels/{channel_id}/messages?limit={limit}"
-  req = urllib.request.Request(url, headers={
-    "Authorization": f"Bot {token}",
-    "User-Agent": "VRC-Responder"})
+  req = urllib.request.Request(url, headers=H(token))
   with urllib.request.urlopen(req, timeout=30) as resp:
     messages = json.loads(resp.read().decode("utf-8"))
   ignore = {str(x) for x in (ignore_message_ids or [])}
@@ -171,7 +172,7 @@ def trailing_bot_posts(token, channel_id, bot_id, limit=20,
   return trailing
 def find_existing_post(token, channel_id, bot_id, target, content):
   url = f"{API_BASE}/channels/{channel_id}/messages?limit=100"
-  req = urllib.request.Request(url, headers={"Authorization": f"Bot {token}", "User-Agent": "VRC-Responder"})
+  req = urllib.request.Request(url, headers=H(token))
   with urllib.request.urlopen(req, timeout=30) as resp:
     messages = json.loads(resp.read().decode("utf-8"))
   for msg in messages:
@@ -723,8 +724,11 @@ def _main_locked():
       ledger["transfer_message_ids"].append(target)
       transferred.add(target)
     else:
+      protected={str(x) for x in
+          item.get("digest_protected_ids") or []}
       digest_ids = ([str(x) for x in
-             item.get("digest_message_ids") or []]
+             item.get("digest_message_ids") or []
+             if str(x)==target or str(x) not in protected]
              if item.get("digest_strong_reasons")
              else [target])
       for mid in dict.fromkeys([target] + digest_ids):

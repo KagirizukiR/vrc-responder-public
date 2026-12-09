@@ -21,6 +21,7 @@ def _load_sibling(name):
 cap_accounting=_load_sibling("cap_accounting")
 components=_load_sibling("components")
 voluntary_action=_load_sibling("voluntary_action")
+phase_timing=_load_sibling("phase_timing")
 try:
     import third_structure
 except ImportError:
@@ -355,7 +356,7 @@ def recent_metadata_entries(snapshot, config, limits, now,
     return entries
 
 def collect_candidates(snapshot, ledger, config, limits, now,
-                       excluded_ids=None, max_age_hours=None):
+                       excluded_ids=None, max_age_hours=None,timing=None):
     target_channels = {str(c["id"]) for c in config.get("channels", [])}
     stages = sorted(STAGE_BOUNDARIES_HOURS)
     snapshot_by_id = {
@@ -392,6 +393,7 @@ def collect_candidates(snapshot, ledger, config, limits, now,
     except (TypeError, ValueError, AttributeError):
         empty_content_cutoff = None
     candidates = []
+    if timing:timing.mark("collate")
     for msg in snapshot.get("messages", []):
         kind = mention_kind(
             msg, snapshot_by_id, bot_id, notes_channel_id,
@@ -471,6 +473,7 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             continue
         candidates.append((ts, msg))
 
+    if timing:timing.mark("extract")
     return candidates, kinds, snapshot_by_id, stages, channel_states
 
 def _stage_of(ts, stages, now):
@@ -590,8 +593,13 @@ def _wake_targets(queue, component, count, snapshot_by_id, config):
         contexts.append(ctx)
     return targets, contexts
 
+def _timed_digest(by_id,targets,timing):
+    if not third_structure or not targets:return None
+    d=third_structure.build_digest(by_id,targets[0])
+    if timing:timing.mark("context")
+    return d
 def decide(snapshot, ledger, config, now, rng, probability,
-           excluded_ids=None, selection_mode="all"):
+           excluded_ids=None, selection_mode="all",timing=None):
     limits = dict(DEFAULT_LIMITS)
     limits.update(config.get("limits", {}))
     if probability is not None:
@@ -622,7 +630,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
             excluded_ids=excluded_ids,
             max_age_hours=(float("inf")
                            if selection_mode == "longterm"
-                           else None))
+                           else None),timing=timing)
     random_candidates = [
         (ts, msg) for ts, msg in candidates
         if str(msg.get("id")) not in kinds
@@ -673,9 +681,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
                     "no_longterm_candidates"))
                 else third_structure.LABEL_BY_COMPONENT.get(component)
                 if third_structure and component else None),
-            "digest": (third_structure.build_digest(
-                snapshot_by_id, targets[0])
-                if third_structure and targets else None),
+            "digest": _timed_digest(snapshot_by_id,targets,timing),
             "remaining_digests": bool(
                 len(random_candidates) > len(targets)),
             "worker_contract": (WORKER_CONTRACT
@@ -686,6 +692,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
                 "no_longterm_candidates"),
         }
 
+    if timing:timing.mark("decision")
     if not candidates:
         return result("none", "no_candidates")
 
