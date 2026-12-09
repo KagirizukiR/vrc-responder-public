@@ -368,9 +368,15 @@ def voice_join_events(snapshot, config, ledger, now,
 def voice_greeting_text(event):
   name = str((event or {}).get("participant_name") or "みんな")
   variants = (
-    f"{name}、いらっしゃい！るるだよ、よろしくね",
-    f"やっほ、{name}！るるもいるよ、ゆっくりしてってね",
-    f"{name}、来てくれたんだね。るるだよ、よろしく！",
+    f"{name}、いらっしゃい！るるだよ",
+    f"やっほ、{name}！ゆっくりしてってね",
+    f"{name}、来てくれたんだね！",
+    f"わあ、{name}だ！うれしいな",
+    f"{name}、こんにちは！おしゃべりしよ",
+    f"えへへ、{name}が来た！",
+    f"{name}、おかえり！",
+    f"ねえねえ{name}！",
   )
-  seed = sum(str((event or {}).get("event_id") or "").encode())
+  import hashlib
+  seed = int(hashlib.sha256(str((event or {}).get("event_id") or "").encode()).hexdigest(), 16)
   return variants[seed % len(variants)]

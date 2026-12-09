@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import sys
@@ -49,10 +50,9 @@ def save_json(path, data):
           [str(x) for x in data.get(k) or []]))
         if merged:
           data[k] = merged
-      intents = dict(old.get("posting_intents") or {})
-      intents.update(data.get("posting_intents") or {})
+      # intents are single-writer state: never resurrect cleared ones
       data["posting_intents"] = {
-        k: v for k, v in intents.items() if v}
+        k: v for k, v in (data.get("posting_intents") or {}).items() if v}
   if isinstance(data, dict) and "posts" in data:  # ledger prune
     data["posts"] = data["posts"][-2000:]
     for k in ("failed_posts", "duplicate_incidents"):
@@ -65,12 +65,16 @@ def save_json(path, data):
     fh.write("\n"); fh.flush(); os.fsync(fh.fileno())
   os.replace(tmp, path)
 def send_message(token, channel_id, content, target_id=None,
-        guild_id=None):
+        guild_id=None, nonce_key=None):
   url = f"{API_BASE}/channels/{channel_id}/messages"
   payload = {
     "content": content,
     "allowed_mentions": {"parse": [], "replied_user": True},
   }
+  if nonce_key:
+    payload["nonce"] = hashlib.sha256(
+      str(nonce_key).encode()).hexdigest()[:25]
+    payload["enforce_nonce"] = True
   if target_id:
     payload["message_reference"] = {
       "type": 0,
@@ -86,7 +90,7 @@ def send_message(token, channel_id, content, target_id=None,
     headers={
       "Authorization": f"Bot {token}",
       "Content-Type": "application/json",
-      "User-Agent": "VRC-Responder (GitHub Actions)",
+      "User-Agent": "VRC-Responder",
     },
     method="POST",
   )
@@ -102,9 +106,9 @@ def send_message(token, channel_id, content, target_id=None,
         f"target={target_id} bot={body.get('id')}")
   return str(body["id"])
 def send_reply(token, channel_id, target_id, content,
-       guild_id=None):
+       guild_id=None, nonce_key=None):
   return send_message(token, channel_id, content, target_id,
-            guild_id=guild_id)
+            guild_id=guild_id, nonce_key=nonce_key)
 def add_reaction(token, channel_id, message_id, emoji):
   segment = urllib.parse.quote(str(emoji), safe="")
   url = (f"{API_BASE}/channels/{channel_id}/messages/"
@@ -113,7 +117,7 @@ def add_reaction(token, channel_id, message_id, emoji):
     url,
     headers={
       "Authorization": f"Bot {token}",
-      "User-Agent": "VRC-Responder (GitHub Actions)",
+      "User-Agent": "VRC-Responder",
     },
     method="PUT",
   )
@@ -151,7 +155,7 @@ def trailing_bot_posts(token, channel_id, bot_id, limit=20,
   url = f"{API_BASE}/channels/{channel_id}/messages?limit={limit}"
   req = urllib.request.Request(url, headers={
     "Authorization": f"Bot {token}",
-    "User-Agent": "VRC-Responder (GitHub Actions)"})
+    "User-Agent": "VRC-Responder"})
   with urllib.request.urlopen(req, timeout=30) as resp:
     messages = json.loads(resp.read().decode("utf-8"))
   ignore = {str(x) for x in (ignore_message_ids or [])}
@@ -334,6 +338,7 @@ def _main_locked():
     seen_keys.add(key)
     revival = kind == "reply" and third_structure.re_replyable(ledger, target)
     if key in posted_keys and not revival:
+      print("already replied",target)
       intents[key] = None; archive_file(args.archive_dir)
       changed = True; continue
     if intents.get(key) and not args.dry_run:
@@ -542,7 +547,6 @@ def _main_locked():
         print(f"skip {path}: hourly cap B2 ({component}, "
            f"counts={cap_counts}) reached; "
            f"will retry on a later sweep")
-        record_attempt(attempt_key, "hourly_cap")
         continue
       last_random = cap_accounting.last_counted_random_time(ledger)
       cooldown_blocked = (
@@ -560,7 +564,6 @@ def _main_locked():
            f"(last counted random reply at "
            f"{last_random.isoformat()}); "
            f"will retry on a later sweep")
-        record_attempt(attempt_key, "cooldown")
         continue
     if kind == "transfer":
       guild_id = str(item.get("guild_id")
@@ -604,7 +607,6 @@ def _main_locked():
         print(f"skip {path}: consecutive limit recheck "
            f"({trailing} trailing bot posts); "
            f"will retry on a later sweep")
-        record_attempt(attempt_key, "consecutive")
         continue
     fallback = ""
     posted_channel = channel_id
@@ -631,18 +633,18 @@ def _main_locked():
           if url not in plain:
             plain = f"{plain}\n対象: {url}"
         bot_message_id = send_message(
-          token, forward_to, plain)
+          token, forward_to, plain, nonce_key=key)
         posted_channel = forward_to
         fallback = "forwarded_reply"
       elif kind == "transfer" or component == "post":
         bot_message_id = send_message(
-          token, channel_id, content)
+          token, channel_id, content, nonce_key=key)
       else:
         try:
           bot_message_id = send_reply(
             token, channel_id, target, content,
             guild_id=item.get("guild_id")
-            or config.get("guild_id"))
+            or config.get("guild_id"), nonce_key=key)
         except urllib.error.HTTPError as exc:
           detail = http_error_detail(exc)
           if ("REPLIES_CANNOT_REPLY_TO_SYSTEM_MESSAGE"
@@ -662,7 +664,7 @@ def _main_locked():
              file=sys.stderr)
           try:
             bot_message_id = send_message(
-              token, channel_id, plain)
+              token, channel_id, plain, nonce_key=key)
             fallback = "plain_system_message"
           except urllib.error.HTTPError as exc2:
             forward_id = str(
@@ -679,7 +681,7 @@ def _main_locked():
                f"posting to forward channel",
                file=sys.stderr)
             bot_message_id = send_message(
-              token, forward_id, plain)
+              token, forward_id, plain, nonce_key=key)
             fallback = "plain_system_message_forwarded"
             posted_channel = forward_id
     except urllib.error.HTTPError as exc:

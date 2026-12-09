@@ -177,7 +177,7 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
   now = now or datetime.now(timezone.utc)
   out_dir = os.path.join(repo, "responder", "outbox")
   queued_participants = set()
-  roots = [out_dir, os.path.join(repo, "responder", "posted"),
+  roots = [out_dir,
     os.path.expanduser("~/workspace/goals/"
     "discord-auto-posting-for-task-results/hidden_files/"
     "responder/gateway/direct_outbox")]
