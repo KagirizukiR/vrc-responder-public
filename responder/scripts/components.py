@@ -377,6 +377,5 @@ def voice_greeting_text(event):
     f"{name}、おかえり！",
     f"ねえねえ{name}！",
   )
-  import hashlib
-  seed = int(hashlib.sha256(str((event or {}).get("event_id") or "").encode()).hexdigest(), 16)
-  return variants[seed % len(variants)]
+  seed=sum((i+1)*b for i,b in enumerate(str((event or {}).get("event_id") or "").encode()))
+  return variants[seed%len(variants)]
