@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-
 import argparse
+import fcntl
 import json
 import os
 import sys
@@ -8,7 +8,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-
 API_BASE = "https://discord.com/api/v10"
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -20,667 +19,680 @@ DEFAULT_LEDGER = os.path.join(DATA, "state", "ledger.json")
 DEFAULT_ARCHIVE_DIR = os.path.join(DATA, "posted")
 DEFAULT_FAILED_DIR = os.path.join(DATA, "failed")
 PERMANENT_HTTP_CODES = (401, 403, 404)
-
 parse_ts = cap_accounting.parse_ts
-
 def load_json(path, default):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return default
-
+  try:
+    with open(path, encoding="utf-8") as fh:
+      return json.load(fh)
+  except (OSError, ValueError):
+    return default
 def save_json(path, data):
-    if isinstance(data, dict) and "posts" in data:  # ledger prune
-        data["posts"] = data["posts"][-2000:]
-        for k in ("failed_posts", "duplicate_incidents"):
-            if isinstance(data.get(k), list):
-                data[k] = data[k][-100:]
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        fh.write("\n")
-
+  if isinstance(data, dict) and "posts" in data:
+    old = load_json(path, {})
+    if isinstance(old, dict) and old.get("posts"):
+      seen = {(str(x.get("bot_message_id") or ""),
+          str(x.get("dedupe_key") or ""),
+          str(x.get("target_message_id") or ""))
+          for x in data["posts"]}
+      for post in old["posts"]:
+        key = (str(post.get("bot_message_id") or ""),
+           str(post.get("dedupe_key") or ""),
+           str(post.get("target_message_id") or ""))
+        if key not in seen:
+          data["posts"].append(post); seen.add(key)
+      for k in ("replied_message_ids", "failed_message_ids",
+           "transfer_message_ids", "reacted_message_ids"):
+        merged = list(dict.fromkeys(
+          [str(x) for x in old.get(k) or []] +
+          [str(x) for x in data.get(k) or []]))
+        if merged:
+          data[k] = merged
+  if isinstance(data, dict) and "posts" in data:  # ledger prune
+    data["posts"] = data["posts"][-2000:]
+    for k in ("failed_posts", "duplicate_incidents"):
+      if isinstance(data.get(k), list):
+        data[k] = data[k][-100:]
+  os.makedirs(os.path.dirname(path), exist_ok=True)
+  tmp = path + ".tmp-%d" % os.getpid()
+  with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    fh.write("\n")
+  os.replace(tmp, path)
 def send_message(token, channel_id, content, target_id=None,
-                 guild_id=None):
-    url = f"{API_BASE}/channels/{channel_id}/messages"
-    payload = {
-        "content": content,
-        "allowed_mentions": {"parse": [], "replied_user": True},
+        guild_id=None):
+  url = f"{API_BASE}/channels/{channel_id}/messages"
+  payload = {
+    "content": content,
+    "allowed_mentions": {"parse": [], "replied_user": True},
+  }
+  if target_id:
+    payload["message_reference"] = {
+      "type": 0,
+      "message_id": str(target_id),
+      "channel_id": str(channel_id),
+      "fail_if_not_exists": True,
     }
-    if target_id:
-        payload["message_reference"] = {
-            "type": 0,
-            "message_id": str(target_id),
-            "channel_id": str(channel_id),
-            "fail_if_not_exists": True,
-        }
-        if guild_id:
-            payload["message_reference"]["guild_id"] = str(guild_id)
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bot {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "VRC-Responder/0.1 (GitHub Actions)",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
-    if target_id:
-        ref = body.get("message_reference") or {}
-        referenced = body.get("referenced_message") or {}
-        if str(ref.get("message_id") or referenced.get("id")
-               or "") != str(target_id):
-            raise RuntimeError(
-                "Discord reply reference missing in response: "
-                f"target={target_id} bot={body.get('id')}")
-    return str(body["id"])
-
+    if guild_id:
+      payload["message_reference"]["guild_id"] = str(guild_id)
+  req = urllib.request.Request(
+    url,
+    data=json.dumps(payload).encode("utf-8"),
+    headers={
+      "Authorization": f"Bot {token}",
+      "Content-Type": "application/json",
+      "User-Agent": "VRC-Responder/0.1 (GitHub Actions)",
+    },
+    method="POST",
+  )
+  with urllib.request.urlopen(req, timeout=30) as resp:
+    body = json.loads(resp.read().decode("utf-8"))
+  if target_id:
+    ref = body.get("message_reference") or {}
+    referenced = body.get("referenced_message") or {}
+    if str(ref.get("message_id") or referenced.get("id")
+       or "") != str(target_id):
+      raise RuntimeError(
+        "Discord reply reference missing in response: "
+        f"target={target_id} bot={body.get('id')}")
+  return str(body["id"])
 def send_reply(token, channel_id, target_id, content,
-               guild_id=None):
-    return send_message(token, channel_id, content, target_id,
-                        guild_id=guild_id)
-
+       guild_id=None):
+  return send_message(token, channel_id, content, target_id,
+            guild_id=guild_id)
 def add_reaction(token, channel_id, message_id, emoji):
-    segment = urllib.parse.quote(str(emoji), safe="")
-    url = (f"{API_BASE}/channels/{channel_id}/messages/"
-           f"{message_id}/reactions/{segment}/@me")
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bot {token}",
-            "User-Agent": "VRC-Responder/0.1 (GitHub Actions)",
-        },
-        method="PUT",
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        resp.read()
-    return None
-
+  segment = urllib.parse.quote(str(emoji), safe="")
+  url = (f"{API_BASE}/channels/{channel_id}/messages/"
+     f"{message_id}/reactions/{segment}/@me")
+  req = urllib.request.Request(
+    url,
+    headers={
+      "Authorization": f"Bot {token}",
+      "User-Agent": "VRC-Responder/0.1 (GitHub Actions)",
+    },
+    method="PUT",
+  )
+  with urllib.request.urlopen(req, timeout=30) as resp:
+    resp.read()
+  return None
 def http_error_detail(exc):
-    detail = f"HTTP {exc.code}"
-    try:
-        raw = exc.read()
-    except Exception:  # noqa: BLE001 - body may be absent (tests)
-        raw = b""
-    if not raw:
-        return detail
-    try:
-        body = json.loads(raw.decode("utf-8", "replace"))
-    except ValueError:
-        body = None
-    if isinstance(body, dict):
-        parts = []
-        if body.get("code") is not None:
-            parts.append(f"code={body['code']}")
-        if body.get("message"):
-            parts.append(f"message={body['message']}")
-        if body.get("errors"):
-            parts.append(
-                "errors=" + json.dumps(body["errors"],
-                                       ensure_ascii=False))
-        if parts:
-            return (detail + " " + " ".join(parts))[:500]
-    text = raw.decode("utf-8", "replace").strip()
-    return (detail + " " + text)[:500] if text else detail
-
+  detail = f"HTTP {exc.code}"
+  try:
+    raw = exc.read()
+  except Exception:  # noqa: BLE001 - body may be absent (tests)
+    raw = b""
+  if not raw:
+    return detail
+  try:
+    body = json.loads(raw.decode("utf-8", "replace"))
+  except ValueError:
+    body = None
+  if isinstance(body, dict):
+    parts = []
+    if body.get("code") is not None:
+      parts.append(f"code={body['code']}")
+    if body.get("message"):
+      parts.append(f"message={body['message']}")
+    if body.get("errors"):
+      parts.append(
+        "errors=" + json.dumps(body["errors"],
+                   ensure_ascii=False))
+    if parts:
+      return (detail + " " + " ".join(parts))[:500]
+  text = raw.decode("utf-8", "replace").strip()
+  return (detail + " " + text)[:500] if text else detail
 def trailing_bot_posts(token, channel_id, bot_id, limit=20,
-                       ignore_message_ids=None):
-    url = f"{API_BASE}/channels/{channel_id}/messages?limit={limit}"
-    req = urllib.request.Request(url, headers={
-        "Authorization": f"Bot {token}",
-        "User-Agent": "VRC-Responder/0.1 (GitHub Actions)"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        messages = json.loads(resp.read().decode("utf-8"))
-    ignore = {str(x) for x in (ignore_message_ids or [])}
-    trailing = 0
-    for msg in messages:  # newest first
-        if str(msg.get("id") or "") in ignore:
-            continue
-        author = str((msg.get("author") or {}).get("id") or "")
-        if bot_id and author == str(bot_id):
-            trailing += 1
-        else:
-            break
-    return trailing
-
+           ignore_message_ids=None):
+  url = f"{API_BASE}/channels/{channel_id}/messages?limit={limit}"
+  req = urllib.request.Request(url, headers={
+    "Authorization": f"Bot {token}",
+    "User-Agent": "VRC-Responder/0.1 (GitHub Actions)"})
+  with urllib.request.urlopen(req, timeout=30) as resp:
+    messages = json.loads(resp.read().decode("utf-8"))
+  ignore = {str(x) for x in (ignore_message_ids or [])}
+  trailing = 0
+  for msg in messages:  # newest first
+    if str(msg.get("id") or "") in ignore:
+      continue
+    author = str((msg.get("author") or {}).get("id") or "")
+    if bot_id and author == str(bot_id):
+      trailing += 1
+    else:
+      break
+  return trailing
 def item_kind(item):
-    kind = item.get("kind")
-    return kind if kind in ("reply", "transfer", "reaction") \
-        else "reply"
-
+  kind = item.get("kind")
+  return kind if kind in ("reply", "transfer", "reaction") \
+    else "reply"
 def dedupe_key(item):
-    return str(item.get("dedupe_key")
-               or f"{item_kind(item)}:{item.get('target_message_id','')}")
-
+  return str(item.get("dedupe_key")
+       or f"{item_kind(item)}:{item.get('target_message_id','')}")
 def retire_file(ledger, failed_ids, attempts, path, item, now, error):
+  target = str(item.get("target_message_id", ""))
+  kind = item_kind(item)
+  key = dedupe_key(item)
+  if kind == "transfer":
+    ledger.setdefault("transfer_failed_ids", []).append(target)
+  elif kind == "reaction":
+    ledger.setdefault("reaction_failed_ids", []).append(target)
+  else:
+    ledger["failed_message_ids"].append(target)
+  failed_ids.add(key)
+  ledger["failed_posts"].append({
+    "failed_at": now.isoformat(),
+    "kind": kind,
+    "dedupe_key": key,
+    "channel_id": str(item.get("channel_id", "")),
+    "target_message_id": target,
+    "reason": item.get("reason", ""),
+    "component": item.get("component", ""),
+    "error": error,
+    "dry_run": False,
+  })
+  attempts.pop(key, None)
+  attempts.pop(target, None)
+  return target
+def _main_locked():
+  parser = argparse.ArgumentParser()
+  parser.add_argument("files", nargs="+")
+  parser.add_argument("--dry-run", action="store_true")
+  parser.add_argument("--ledger", default=DEFAULT_LEDGER)
+  parser.add_argument("--archive-dir", default=DEFAULT_ARCHIVE_DIR)
+  parser.add_argument("--failed-dir", default=DEFAULT_FAILED_DIR)
+  parser.add_argument("--attempts-file", default=None,
+            help="default: outbox_attempts.json next to "
+              "the ledger file")
+  parser.add_argument("--now", default=None,
+            help="override current time (ISO-8601, tests only)")
+  args = parser.parse_args()
+  if args.dry_run and (
+      os.path.abspath(args.ledger)
+      == os.path.abspath(DEFAULT_LEDGER)
+      or os.path.abspath(args.archive_dir)
+      == os.path.abspath(DEFAULT_ARCHIVE_DIR)):
+    print("ERROR: --dry-run requires explicit --ledger and "
+       "--archive-dir outside the real state",
+       file=sys.stderr)
+    return 2
+  token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+  if not token and not args.dry_run:
+    print("DISCORD_BOT_TOKEN is not set", file=sys.stderr)
+    return 1
+  config = load_json(CONFIG_PATH, {})
+  limits_cfg = config.get("limits", {})
+  cooldown_minutes = config.get("limits", {}).get(
+    "cooldown_minutes", 0)
+  interval_seconds = limits_cfg.get("interval_seconds", 0)
+  failsafe = config.get("failsafe", {})
+  max_pending_hours = failsafe.get("max_pending_hours", 24)
+  max_attempts = failsafe.get("max_attempts", 48)
+  now = parse_ts(args.now) if args.now else datetime.now(timezone.utc)
+  ledger = load_json(args.ledger, {"replied_message_ids": [], "posts": []})
+  ledger.setdefault("replied_message_ids", [])
+  ledger.setdefault("posts", [])
+  ledger.setdefault("failed_message_ids", [])
+  ledger.setdefault("failed_posts", [])
+  ledger.setdefault("transfer_message_ids", [])
+  ledger.setdefault("transfer_failed_ids", [])
+  ledger.setdefault("reacted_message_ids", [])
+  ledger.setdefault("reaction_failed_ids", [])
+  replied = set(str(x) for x in ledger["replied_message_ids"])
+  transferred = set(str(x) for x in ledger["transfer_message_ids"])
+  reacted = set(str(x) for x in ledger["reacted_message_ids"])
+  failed_ids = {f"reply:{x}" for x in ledger["failed_message_ids"]}
+  failed_ids |= {
+    f"transfer:{x}" for x in ledger["transfer_failed_ids"]}
+  failed_ids |= {
+    f"reaction:{x}" for x in ledger["reaction_failed_ids"]}
+  ledger.setdefault("duplicate_incidents", [])
+  attempts_path = args.attempts_file or os.path.join(
+    os.path.dirname(os.path.abspath(args.ledger)),
+    "outbox_attempts.json")
+  attempts = load_json(attempts_path, {})
+  if not isinstance(attempts, dict):
+    attempts = {}
+  attempts_changed = False
+  def record_attempt(target, reason):
+    nonlocal attempts_changed
+    entry = attempts.get(target) or {}
+    entry["attempts"] = int(entry.get("attempts", 0)) + 1
+    entry.setdefault("first_attempt_at", now.isoformat())
+    entry["last_attempt_at"] = now.isoformat()
+    entry["last_reason"] = reason
+    attempts[target] = entry
+    attempts_changed = True
+  def drop_attempt(target):
+    nonlocal attempts_changed
+    if target in attempts:
+      del attempts[target]
+      attempts_changed = True
+  queue = []
+  for path in args.files:
+    item = load_json(path, None)
+    if not item:
+      print(f"WARNING: unreadable outbox file {path}; skipped")
+      continue
+    queue.append((path, item))
+  def queue_key(entry):
+    _, item = entry
+    try:
+      created = parse_ts(str(item.get("created_at", "")))
+    except ValueError:
+      created = now
+    priority = {"mention": 0, "dengon_ack": 0,
+          "transfer": 1}.get(
+      item.get("reason"), 2)
+    return (priority, created)
+  queue.sort(key=queue_key)
+  failed = False
+  changed = False
+  for incident in cap_accounting.new_incidents(ledger, now):
+    ledger["duplicate_incidents"].append(incident)
+    changed = True
+    print(f"duplicate incident recorded: target "
+       f"{incident['target_message_id']} posted "
+       f"{incident['posts']} times; excluded from cap "
+       f"accounting")
+  for path, item in queue:
     target = str(item.get("target_message_id", ""))
+    channel_id = str(item.get("channel_id", ""))
+    content = (item.get("content") or "").strip()
     kind = item_kind(item)
     key = dedupe_key(item)
-    if kind == "transfer":
-        ledger.setdefault("transfer_failed_ids", []).append(target)
-    elif kind == "reaction":
-        ledger.setdefault("reaction_failed_ids", []).append(target)
-    else:
-        ledger["failed_message_ids"].append(target)
-    failed_ids.add(key)
-    ledger["failed_posts"].append({
-        "failed_at": now.isoformat(),
-        "kind": kind,
+    attempt_key = target if kind == "reply" else key
+    if kind == "reaction":
+      emoji = str(item.get("emoji") or "").strip()
+      if not target or not channel_id or not emoji:
+        print(f"WARNING: incomplete reaction file {path}; "
+           f"skipped")
+        continue
+      if target in reacted:
+        print(f"skip {path}: target {target} already "
+           f"reacted")
+        drop_attempt(attempt_key)
+        continue
+      if key in failed_ids and not item.get("requeued_at"):
+        print(f"skip {path}: {key} previously failed; "
+           f"not retrying")
+        drop_attempt(attempt_key)
+        continue
+      try:
+        r_created = parse_ts(str(item.get("created_at", "")))
+      except ValueError:
+        r_created = None
+      r_expired = (
+        r_created is not None
+        and now - r_created > timedelta(
+          hours=max_pending_hours))
+      r_over = int((attempts.get(attempt_key) or {})
+            .get("attempts", 0)) >= max_attempts
+      if r_expired or r_over:
+        retire_file(
+          ledger, failed_ids, attempts, path, item, now,
+          f"expired: pending over {max_pending_hours}h "
+          f"without reacting" if r_expired else
+          f"retry limit reached ({max_attempts} attempts)")
+        changed = True
+        attempts_changed = True
+        os.makedirs(args.failed_dir, exist_ok=True)
+        dest = os.path.join(
+          args.failed_dir, os.path.basename(path))
+        os.replace(path, dest)
+        print(f"retired {path}: reaction bounds reached; "
+           f"archived to {dest}", file=sys.stderr)
+        continue
+      r_resend = (
+        int((attempts.get(attempt_key) or {})
+          .get("attempts", 0)) >= 1
+        or "requeued_at" in item)
+      try:
+        if not args.dry_run:
+          add_reaction(token, channel_id, target, emoji)
+      except urllib.error.HTTPError as exc:
+        detail = http_error_detail(exc)
+        if exc.code in PERMANENT_HTTP_CODES \
+            or exc.code == 400:
+          retire_file(ledger, failed_ids, attempts, path,
+                item, now, detail)
+          changed = True
+          attempts_changed = True
+          os.makedirs(args.failed_dir, exist_ok=True)
+          dest = os.path.join(
+            args.failed_dir, os.path.basename(path))
+          os.replace(path, dest)
+          print(f"ERROR reacting {path}: {detail}; "
+             f"recorded as permanent failure, "
+             f"archived to {dest}", file=sys.stderr)
+          continue
+        print(f"ERROR reacting {path}: {detail}",
+           file=sys.stderr)
+        record_attempt(attempt_key, f"send_error: {detail}")
+        failed = True
+        continue
+      except Exception as exc:  # noqa: BLE001
+        print(f"ERROR reacting {path}: {exc}",
+           file=sys.stderr)
+        record_attempt(attempt_key, f"send_error: {exc}")
+        failed = True
+        continue
+      drop_attempt(attempt_key)
+      ledger["reacted_message_ids"].append(target)
+      reacted.add(target)
+      ledger["posts"].append({
+        "posted_at": now.isoformat(),
+        "kind": "reaction",
         "dedupe_key": key,
-        "channel_id": str(item.get("channel_id", "")),
+        "channel_id": channel_id,
         "target_message_id": target,
+        "emoji": emoji,
         "reason": item.get("reason", ""),
         "component": item.get("component", ""),
-        "error": error,
-        "dry_run": False,
-    })
-    attempts.pop(key, None)
-    attempts.pop(target, None)
-    return target
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("files", nargs="+")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--ledger", default=DEFAULT_LEDGER)
-    parser.add_argument("--archive-dir", default=DEFAULT_ARCHIVE_DIR)
-    parser.add_argument("--failed-dir", default=DEFAULT_FAILED_DIR)
-    parser.add_argument("--attempts-file", default=None,
-                        help="default: outbox_attempts.json next to "
-                             "the ledger file")
-    parser.add_argument("--now", default=None,
-                        help="override current time (ISO-8601, tests only)")
-    args = parser.parse_args()
-    if args.dry_run and (
-            os.path.abspath(args.ledger)
-            == os.path.abspath(DEFAULT_LEDGER)
-            or os.path.abspath(args.archive_dir)
-            == os.path.abspath(DEFAULT_ARCHIVE_DIR)):
-        print("ERROR: --dry-run requires explicit --ledger and "
-              "--archive-dir outside the real state",
-              file=sys.stderr)
-        return 2
-
-    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
-    if not token and not args.dry_run:
-        print("DISCORD_BOT_TOKEN is not set", file=sys.stderr)
-        return 1
-
-    config = load_json(CONFIG_PATH, {})
-    limits_cfg = config.get("limits", {})
-    cooldown_minutes = config.get("limits", {}).get(
-        "cooldown_minutes", 0)
-    interval_seconds = limits_cfg.get("interval_seconds", 0)
-    failsafe = config.get("failsafe", {})
-    max_pending_hours = failsafe.get("max_pending_hours", 24)
-    max_attempts = failsafe.get("max_attempts", 48)
-    now = parse_ts(args.now) if args.now else datetime.now(timezone.utc)
-    ledger = load_json(args.ledger, {"replied_message_ids": [], "posts": []})
-    ledger.setdefault("replied_message_ids", [])
-    ledger.setdefault("posts", [])
-    ledger.setdefault("failed_message_ids", [])
-    ledger.setdefault("failed_posts", [])
-    ledger.setdefault("transfer_message_ids", [])
-    ledger.setdefault("transfer_failed_ids", [])
-    ledger.setdefault("reacted_message_ids", [])
-    ledger.setdefault("reaction_failed_ids", [])
-    replied = set(str(x) for x in ledger["replied_message_ids"])
-    transferred = set(str(x) for x in ledger["transfer_message_ids"])
-    reacted = set(str(x) for x in ledger["reacted_message_ids"])
-    failed_ids = {f"reply:{x}" for x in ledger["failed_message_ids"]}
-    failed_ids |= {
-        f"transfer:{x}" for x in ledger["transfer_failed_ids"]}
-    failed_ids |= {
-        f"reaction:{x}" for x in ledger["reaction_failed_ids"]}
-    ledger.setdefault("duplicate_incidents", [])
-
-    attempts_path = args.attempts_file or os.path.join(
-        os.path.dirname(os.path.abspath(args.ledger)),
-        "outbox_attempts.json")
-    attempts = load_json(attempts_path, {})
-    if not isinstance(attempts, dict):
-        attempts = {}
-    attempts_changed = False
-
-    def record_attempt(target, reason):
-        nonlocal attempts_changed
-        entry = attempts.get(target) or {}
-        entry["attempts"] = int(entry.get("attempts", 0)) + 1
-        entry.setdefault("first_attempt_at", now.isoformat())
-        entry["last_attempt_at"] = now.isoformat()
-        entry["last_reason"] = reason
-        attempts[target] = entry
-        attempts_changed = True
-
-    def drop_attempt(target):
-        nonlocal attempts_changed
-        if target in attempts:
-            del attempts[target]
-            attempts_changed = True
-
-    queue = []
-    for path in args.files:
-        item = load_json(path, None)
-        if not item:
-            print(f"WARNING: unreadable outbox file {path}; skipped")
-            continue
-        queue.append((path, item))
-
-    def queue_key(entry):
-        _, item = entry
+        "resend": bool(r_resend),
+        "dry_run": bool(args.dry_run),
+      })
+      changed = True
+      os.makedirs(args.archive_dir, exist_ok=True)
+      dest = os.path.join(
+        args.archive_dir, os.path.basename(path))
+      os.replace(path, dest)
+      print(f"reacted {emoji} to {target} in {channel_id}")
+      continue
+    if not target or not channel_id or not content:
+      print(f"WARNING: incomplete outbox file {path}; skipped")
+      continue
+    if kind == "reply" and target in replied and not \
+        third_structure.re_replyable(ledger, target):
+      print(f"skip {path}: target {target} already replied")
+      drop_attempt(attempt_key)
+      continue
+    if kind == "transfer" and target in transferred:
+      print(f"skip {path}: transfer {target} already posted")
+      drop_attempt(attempt_key)
+      continue
+    if key in failed_ids and not item.get("requeued_at"):
+      print(f"skip {path}: {key} previously failed; "
+         f"not retrying")
+      drop_attempt(attempt_key)
+      continue
+    try:
+      created_at = parse_ts(str(item.get("created_at", "")))
+    except ValueError:
+      created_at = None
+    if created_at is not None and now - created_at > timedelta(
+      hours=max_pending_hours
+    ):
+      retire_file(ledger, failed_ids, attempts, path, item, now,
+            f"expired: pending over {max_pending_hours}h "
+            f"without posting")
+      changed = True
+      attempts_changed = True
+      os.makedirs(args.failed_dir, exist_ok=True)
+      dest = os.path.join(args.failed_dir, os.path.basename(path))
+      os.replace(path, dest)
+      print(f"retired {path}: pending over {max_pending_hours}h; "
+         f"archived to {dest}", file=sys.stderr)
+      continue
+    if int((attempts.get(attempt_key) or {})
+       .get("attempts", 0)) >= max_attempts:
+      retire_file(ledger, failed_ids, attempts, path, item, now,
+            f"retry limit reached ({max_attempts} attempts)")
+      changed = True
+      attempts_changed = True
+      os.makedirs(args.failed_dir, exist_ok=True)
+      dest = os.path.join(args.failed_dir, os.path.basename(path))
+      os.replace(path, dest)
+      print(f"retired {path}: retry limit reached; "
+         f"archived to {dest}", file=sys.stderr)
+      continue
+    _att = attempts.get(attempt_key) or {}
+    is_resend = (
+      str(_att.get("last_reason", "")).startswith("send_error")
+      or "requeued_at" in item
+    )
+    component = None
+    if kind == "reply":
+      if item.get("reason") in ("mention", "dengon_ack"):
+        component = "response"
+      elif item.get("component") in ("recent", "longterm",
+                     "post"):
+        component = item["component"]
+      else:
+        component = "periodic"
+    exempt = cap_accounting.is_exempt_post(item)
+    if (kind == "reply" and not exempt
+        and item.get("reason") not in ("mention",
+                       "dengon_ack")
+        and not is_resend):
+      cap_counts = cap_accounting \
+        .random_posts_last_hour_by_component(ledger, now)
+      b2 = cap_accounting.cap_status_b2(
+        ledger, now, limits_cfg)
+      if b2.get(f"{component}_blocked"):
+        print(f"skip {path}: hourly cap B2 ({component}, "
+           f"counts={cap_counts}) reached; "
+           f"will retry on a later sweep")
+        record_attempt(attempt_key, "hourly_cap")
+        continue
+      last_random = cap_accounting.last_counted_random_time(ledger)
+      cooldown_blocked = (
+        interval_seconds > 0 and last_random is not None
+        and last_random >= now - timedelta(
+          seconds=interval_seconds)
+      ) or (
+        cooldown_minutes > 0
+        and last_random is not None
+        and last_random >= now - timedelta(
+          minutes=cooldown_minutes)
+      )
+      if cooldown_blocked:
+        print(f"skip {path}: cooldown active "
+           f"(last counted random reply at "
+           f"{last_random.isoformat()}); "
+           f"will retry on a later sweep")
+        record_attempt(attempt_key, "cooldown")
+        continue
+    if kind == "transfer":
+      guild_id = str(item.get("guild_id")
+             or config.get("guild_id") or "")
+      for post in reversed(ledger.get("posts", [])):
+        if (str(post.get("target_message_id")) == target
+            and post.get("kind", "reply") == "reply"
+            and post.get("bot_message_id")
+            and guild_id):
+          reply_channel = str(
+            post.get("channel_id")
+            or item.get("original_channel_id") or "")
+          url = (f"https://discord.com/channels/{guild_id}/"
+             f"{reply_channel}/{post['bot_message_id']}")
+          if url not in content:
+            content = f"{content}\n分身の返信: {url}"
+          break
+    dest_channel_id = str(
+      item.get("forward_to_channel_id") or channel_id)
+    if (kind == "reply" and not exempt
+        and item.get("reason") not in ("mention",
+                       "dengon_ack")
+        and not args.dry_run and token):
+      try:
+        trailing = trailing_bot_posts(
+          token, dest_channel_id,
+          str(config.get("bot_application_id") or ""),
+          ignore_message_ids=cap_accounting
+          .consecutive_exempt_bot_message_ids(ledger))
+      except Exception as exc:  # noqa: BLE001
+        print(f"WARNING: consecutive recheck failed: {exc}",
+           file=sys.stderr)
+        trailing = 0
+      limit = int(limits_cfg.get(
+        "max_consecutive_text_replies", 2) or 0)
+      chan_cfg = next((c for c in config.get("channels", [])
+              if str(c.get("id")) == dest_channel_id),
+              {})
+      if (limit > 0 and trailing >= limit
+          and chan_cfg.get("kind") != "voice"):
+        print(f"skip {path}: consecutive limit recheck "
+           f"({trailing} trailing bot posts); "
+           f"will retry on a later sweep")
+        record_attempt(attempt_key, "consecutive")
+        continue
+    fallback = ""
+    posted_channel = channel_id
+    forward_to = str(item.get("forward_to_channel_id") or "")
+    if kind != "reply":
+      forward_to = ""
+    try:
+      if args.dry_run:
+        bot_message_id = f"dry-run-{target}"
+        if forward_to:
+          posted_channel = forward_to
+          fallback = "forwarded_reply"
+      elif forward_to and forward_to != channel_id:
+        guild_id = str(item.get("guild_id")
+               or config.get("guild_id") or "")
+        plain = content
+        if guild_id:
+          url = (f"https://discord.com/channels/"
+             f"{guild_id}/{channel_id}/{target}")
+          if url not in plain:
+            plain = f"{plain}\n対象: {url}"
+        bot_message_id = send_message(
+          token, forward_to, plain)
+        posted_channel = forward_to
+        fallback = "forwarded_reply"
+      elif kind == "transfer" or component == "post":
+        bot_message_id = send_message(
+          token, channel_id, content)
+      else:
         try:
-            created = parse_ts(str(item.get("created_at", "")))
-        except ValueError:
-            created = now
-        priority = {"mention": 0, "dengon_ack": 0,
-                    "transfer": 1}.get(
-            item.get("reason"), 2)
-        return (priority, created)
-
-    queue.sort(key=queue_key)
-
-    failed = False
-    changed = False
-    for incident in cap_accounting.new_incidents(ledger, now):
-        ledger["duplicate_incidents"].append(incident)
-        changed = True
-        print(f"duplicate incident recorded: target "
-              f"{incident['target_message_id']} posted "
-              f"{incident['posts']} times; excluded from cap "
-              f"accounting")
-    for path, item in queue:
-        target = str(item.get("target_message_id", ""))
-        channel_id = str(item.get("channel_id", ""))
-        content = (item.get("content") or "").strip()
-        kind = item_kind(item)
-        key = dedupe_key(item)
-        attempt_key = target if kind == "reply" else key
-        if kind == "reaction":
-            emoji = str(item.get("emoji") or "").strip()
-            if not target or not channel_id or not emoji:
-                print(f"WARNING: incomplete reaction file {path}; "
-                      f"skipped")
-                continue
-            if target in reacted:
-                print(f"skip {path}: target {target} already "
-                      f"reacted")
-                drop_attempt(attempt_key)
-                continue
-            if key in failed_ids and not item.get("requeued_at"):
-                print(f"skip {path}: {key} previously failed; "
-                      f"not retrying")
-                drop_attempt(attempt_key)
-                continue
-            try:
-                r_created = parse_ts(str(item.get("created_at", "")))
-            except ValueError:
-                r_created = None
-            r_expired = (
-                r_created is not None
-                and now - r_created > timedelta(
-                    hours=max_pending_hours))
-            r_over = int((attempts.get(attempt_key) or {})
-                         .get("attempts", 0)) >= max_attempts
-            if r_expired or r_over:
-                retire_file(
-                    ledger, failed_ids, attempts, path, item, now,
-                    f"expired: pending over {max_pending_hours}h "
-                    f"without reacting" if r_expired else
-                    f"retry limit reached ({max_attempts} attempts)")
-                changed = True
-                attempts_changed = True
-                os.makedirs(args.failed_dir, exist_ok=True)
-                dest = os.path.join(
-                    args.failed_dir, os.path.basename(path))
-                os.replace(path, dest)
-                print(f"retired {path}: reaction bounds reached; "
-                      f"archived to {dest}", file=sys.stderr)
-                continue
-            r_resend = (
-                int((attempts.get(attempt_key) or {})
-                    .get("attempts", 0)) >= 1
-                or "requeued_at" in item)
-            try:
-                if not args.dry_run:
-                    add_reaction(token, channel_id, target, emoji)
-            except urllib.error.HTTPError as exc:
-                detail = http_error_detail(exc)
-                if exc.code in PERMANENT_HTTP_CODES \
-                        or exc.code == 400:
-                    retire_file(ledger, failed_ids, attempts, path,
-                                item, now, detail)
-                    changed = True
-                    attempts_changed = True
-                    os.makedirs(args.failed_dir, exist_ok=True)
-                    dest = os.path.join(
-                        args.failed_dir, os.path.basename(path))
-                    os.replace(path, dest)
-                    print(f"ERROR reacting {path}: {detail}; "
-                          f"recorded as permanent failure, "
-                          f"archived to {dest}", file=sys.stderr)
-                    continue
-                print(f"ERROR reacting {path}: {detail}",
-                      file=sys.stderr)
-                record_attempt(attempt_key, f"send_error: {detail}")
-                failed = True
-                continue
-            except Exception as exc:  # noqa: BLE001
-                print(f"ERROR reacting {path}: {exc}",
-                      file=sys.stderr)
-                record_attempt(attempt_key, f"send_error: {exc}")
-                failed = True
-                continue
-            drop_attempt(attempt_key)
-            ledger["reacted_message_ids"].append(target)
-            reacted.add(target)
-            ledger["posts"].append({
-                "posted_at": now.isoformat(),
-                "kind": "reaction",
-                "dedupe_key": key,
-                "channel_id": channel_id,
-                "target_message_id": target,
-                "emoji": emoji,
-                "reason": item.get("reason", ""),
-                "component": item.get("component", ""),
-                "resend": bool(r_resend),
-                "dry_run": bool(args.dry_run),
-            })
-            changed = True
-            os.makedirs(args.archive_dir, exist_ok=True)
-            dest = os.path.join(
-                args.archive_dir, os.path.basename(path))
-            os.replace(path, dest)
-            print(f"reacted {emoji} to {target} in {channel_id}")
-            continue
-        if not target or not channel_id or not content:
-            print(f"WARNING: incomplete outbox file {path}; skipped")
-            continue
-        if kind == "reply" and target in replied and not \
-                third_structure.re_replyable(ledger, target):
-            print(f"skip {path}: target {target} already replied")
-            drop_attempt(attempt_key)
-            continue
-        if kind == "transfer" and target in transferred:
-            print(f"skip {path}: transfer {target} already posted")
-            drop_attempt(attempt_key)
-            continue
-        if key in failed_ids and not item.get("requeued_at"):
-            print(f"skip {path}: {key} previously failed; "
-                  f"not retrying")
-            drop_attempt(attempt_key)
-            continue
-        try:
-            created_at = parse_ts(str(item.get("created_at", "")))
-        except ValueError:
-            created_at = None
-        if created_at is not None and now - created_at > timedelta(
-            hours=max_pending_hours
-        ):
-            retire_file(ledger, failed_ids, attempts, path, item, now,
-                        f"expired: pending over {max_pending_hours}h "
-                        f"without posting")
-            changed = True
-            attempts_changed = True
-            os.makedirs(args.failed_dir, exist_ok=True)
-            dest = os.path.join(args.failed_dir, os.path.basename(path))
-            os.replace(path, dest)
-            print(f"retired {path}: pending over {max_pending_hours}h; "
-                  f"archived to {dest}", file=sys.stderr)
-            continue
-        if int((attempts.get(attempt_key) or {})
-               .get("attempts", 0)) >= max_attempts:
-            retire_file(ledger, failed_ids, attempts, path, item, now,
-                        f"retry limit reached ({max_attempts} attempts)")
-            changed = True
-            attempts_changed = True
-            os.makedirs(args.failed_dir, exist_ok=True)
-            dest = os.path.join(args.failed_dir, os.path.basename(path))
-            os.replace(path, dest)
-            print(f"retired {path}: retry limit reached; "
-                  f"archived to {dest}", file=sys.stderr)
-            continue
-        _att = attempts.get(attempt_key) or {}
-        is_resend = (
-            str(_att.get("last_reason", "")).startswith("send_error")
-            or "requeued_at" in item
-        )
-        component = None
-        if kind == "reply":
-            if item.get("reason") in ("mention", "dengon_ack"):
-                component = "response"
-            elif item.get("component") in ("recent", "longterm",
-                                           "post"):
-                component = item["component"]
-            else:
-                component = "periodic"
-        exempt = cap_accounting.is_exempt_post(item)
-        if (kind == "reply" and not exempt
-                and item.get("reason") not in ("mention",
-                                               "dengon_ack")
-                and not is_resend):
-            cap_counts = cap_accounting \
-                .random_posts_last_hour_by_component(ledger, now)
-            b2 = cap_accounting.cap_status_b2(
-                ledger, now, limits_cfg)
-            if b2.get(f"{component}_blocked"):
-                print(f"skip {path}: hourly cap B2 ({component}, "
-                      f"counts={cap_counts}) reached; "
-                      f"will retry on a later sweep")
-                record_attempt(attempt_key, "hourly_cap")
-                continue
-            last_random = cap_accounting.last_counted_random_time(ledger)
-            cooldown_blocked = (
-                interval_seconds > 0 and last_random is not None
-                and last_random >= now - timedelta(
-                    seconds=interval_seconds)
-            ) or (
-                cooldown_minutes > 0
-                and last_random is not None
-                and last_random >= now - timedelta(
-                    minutes=cooldown_minutes)
-            )
-            if cooldown_blocked:
-                print(f"skip {path}: cooldown active "
-                      f"(last counted random reply at "
-                      f"{last_random.isoformat()}); "
-                      f"will retry on a later sweep")
-                record_attempt(attempt_key, "cooldown")
-                continue
-        if kind == "transfer":
-            guild_id = str(item.get("guild_id")
-                           or config.get("guild_id") or "")
-            for post in reversed(ledger.get("posts", [])):
-                if (str(post.get("target_message_id")) == target
-                        and post.get("kind", "reply") == "reply"
-                        and post.get("bot_message_id")
-                        and guild_id):
-                    reply_channel = str(
-                        post.get("channel_id")
-                        or item.get("original_channel_id") or "")
-                    url = (f"https://discord.com/channels/{guild_id}/"
-                           f"{reply_channel}/{post['bot_message_id']}")
-                    if url not in content:
-                        content = f"{content}\n分身の返信: {url}"
-                    break
-        dest_channel_id = str(
-            item.get("forward_to_channel_id") or channel_id)
-        if (kind == "reply" and not exempt
-                and item.get("reason") not in ("mention",
-                                               "dengon_ack")
-                and not args.dry_run and token):
-            try:
-                trailing = trailing_bot_posts(
-                    token, dest_channel_id,
-                    str(config.get("bot_application_id") or ""),
-                    ignore_message_ids=cap_accounting
-                    .consecutive_exempt_bot_message_ids(ledger))
-            except Exception as exc:  # noqa: BLE001
-                print(f"WARNING: consecutive recheck failed: {exc}",
-                      file=sys.stderr)
-                trailing = 0
-            limit = int(limits_cfg.get(
-                "max_consecutive_text_replies", 2) or 0)
-            chan_cfg = next((c for c in config.get("channels", [])
-                             if str(c.get("id")) == dest_channel_id),
-                            {})
-            if (limit > 0 and trailing >= limit
-                    and chan_cfg.get("kind") != "voice"):
-                print(f"skip {path}: consecutive limit recheck "
-                      f"({trailing} trailing bot posts); "
-                      f"will retry on a later sweep")
-                record_attempt(attempt_key, "consecutive")
-                continue
-        fallback = ""
-        posted_channel = channel_id
-        forward_to = str(item.get("forward_to_channel_id") or "")
-        if kind != "reply":
-            forward_to = ""
-        try:
-            if args.dry_run:
-                bot_message_id = f"dry-run-{target}"
-                if forward_to:
-                    posted_channel = forward_to
-                    fallback = "forwarded_reply"
-            elif forward_to and forward_to != channel_id:
-                guild_id = str(item.get("guild_id")
-                               or config.get("guild_id") or "")
-                plain = content
-                if guild_id:
-                    url = (f"https://discord.com/channels/"
-                           f"{guild_id}/{channel_id}/{target}")
-                    if url not in plain:
-                        plain = f"{plain}\n対象: {url}"
-                bot_message_id = send_message(
-                    token, forward_to, plain)
-                posted_channel = forward_to
-                fallback = "forwarded_reply"
-            elif kind == "transfer" or component == "post":
-                bot_message_id = send_message(
-                    token, channel_id, content)
-            else:
-                try:
-                    bot_message_id = send_reply(
-                        token, channel_id, target, content,
-                        guild_id=item.get("guild_id")
-                        or config.get("guild_id"))
-                except urllib.error.HTTPError as exc:
-                    detail = http_error_detail(exc)
-                    if ("REPLIES_CANNOT_REPLY_TO_SYSTEM_MESSAGE"
-                            not in detail):
-                        exc.discord_detail = detail
-                        raise
-                    guild_id = str(item.get("guild_id")
-                                   or config.get("guild_id") or "")
-                    plain = content
-                    if guild_id:
-                        plain = (
-                            f"{content}\n対象: https://discord.com"
-                            f"/channels/{guild_id}/{channel_id}/"
-                            f"{target}")
-                    print(f"reply reference refused for {target} "
-                          f"({detail}); posting plain fallback",
-                          file=sys.stderr)
-                    try:
-                        bot_message_id = send_message(
-                            token, channel_id, plain)
-                        fallback = "plain_system_message"
-                    except urllib.error.HTTPError as exc2:
-                        forward_id = str(
-                            (config.get("response_module") or {})
-                            .get("forward_channel_id") or "")
-                        if exc2.code != 403 or not forward_id \
-                                or forward_id == channel_id \
-                                or item.get(
-                                    "suppress_forward_fallback"):
-                            raise
-                        print(f"plain fallback refused in "
-                              f"{channel_id} "
-                              f"({http_error_detail(exc2)}); "
-                              f"posting to forward channel",
-                              file=sys.stderr)
-                        bot_message_id = send_message(
-                            token, forward_id, plain)
-                        fallback = "plain_system_message_forwarded"
-                        posted_channel = forward_id
+          bot_message_id = send_reply(
+            token, channel_id, target, content,
+            guild_id=item.get("guild_id")
+            or config.get("guild_id"))
         except urllib.error.HTTPError as exc:
-            detail = (getattr(exc, "discord_detail", None)
-                      or http_error_detail(exc))
-            if exc.code in PERMANENT_HTTP_CODES:
-                retire_file(ledger, failed_ids, attempts, path, item,
-                            now, detail)
-                changed = True
-                attempts_changed = True
-                os.makedirs(args.failed_dir, exist_ok=True)
-                dest = os.path.join(args.failed_dir,
-                                    os.path.basename(path))
-                os.replace(path, dest)
-                print(f"ERROR posting {path}: {detail}; "
-                      f"recorded as permanent failure, archived to "
-                      f"{dest}", file=sys.stderr)
-                continue
-            print(f"ERROR posting {path}: {detail}", file=sys.stderr)
-            record_attempt(attempt_key, f"send_error: {detail}")
-            failed = True
-            continue
-        except Exception as exc:  # noqa: BLE001
-            print(f"ERROR posting {path}: {exc}", file=sys.stderr)
-            record_attempt(attempt_key, f"send_error: {exc}")
-            failed = True
-            continue
-        drop_attempt(attempt_key)
-        if kind == "transfer":
-            ledger["transfer_message_ids"].append(target)
-            transferred.add(target)
-        else:
-            digest_ids = [str(x) for x in
-                          item.get("digest_message_ids") or [target]]
-            for mid in dict.fromkeys([target] + digest_ids):
-                if mid not in replied:
-                    ledger["replied_message_ids"].append(mid)
-                    replied.add(mid)
-        ledger["posts"].append({
-            "posted_at": now.isoformat(),
-            "kind": kind,
-            "dedupe_key": key,
-            "channel_id": posted_channel,
-            "target_message_id": target,
-            "bot_message_id": bot_message_id,
-            "reason": item.get("reason", ""),
-            "component": component or "",
-            "resend": bool(is_resend),
-            "dry_run": bool(args.dry_run),
-            **({"fallback": fallback} if fallback else {}),
-            **({k: item[k] for k in (
-                "vc_participant_id", "vc_participant_name",
-                "vc_event_message_id", "vc_event_at",
-                "exempt_kind", "cap_exempt",
-                "consecutive_exempt")
-               if item.get(k)}),
-            **({"digest_message_ids": item["digest_message_ids"]}
-               if item.get("digest_message_ids") else {}),
-            **({"forward_to_channel_id": forward_to,
-                "target_channel_id": channel_id}
-               if forward_to else {}),
-        })
+          detail = http_error_detail(exc)
+          if ("REPLIES_CANNOT_REPLY_TO_SYSTEM_MESSAGE"
+              not in detail):
+            exc.discord_detail = detail
+            raise
+          guild_id = str(item.get("guild_id")
+                 or config.get("guild_id") or "")
+          plain = content
+          if guild_id:
+            plain = (
+              f"{content}\n対象: https://discord.com"
+              f"/channels/{guild_id}/{channel_id}/"
+              f"{target}")
+          print(f"reply reference refused for {target} "
+             f"({detail}); posting plain fallback",
+             file=sys.stderr)
+          try:
+            bot_message_id = send_message(
+              token, channel_id, plain)
+            fallback = "plain_system_message"
+          except urllib.error.HTTPError as exc2:
+            forward_id = str(
+              (config.get("response_module") or {})
+              .get("forward_channel_id") or "")
+            if exc2.code != 403 or not forward_id \
+                or forward_id == channel_id \
+                or item.get(
+                  "suppress_forward_fallback"):
+              raise
+            print(f"plain fallback refused in "
+               f"{channel_id} "
+               f"({http_error_detail(exc2)}); "
+               f"posting to forward channel",
+               file=sys.stderr)
+            bot_message_id = send_message(
+              token, forward_id, plain)
+            fallback = "plain_system_message_forwarded"
+            posted_channel = forward_id
+    except urllib.error.HTTPError as exc:
+      detail = (getattr(exc, "discord_detail", None)
+           or http_error_detail(exc))
+      if exc.code in PERMANENT_HTTP_CODES:
+        retire_file(ledger, failed_ids, attempts, path, item,
+              now, detail)
         changed = True
-        save_json(args.ledger, ledger)
-        os.makedirs(args.archive_dir, exist_ok=True)
-        dest = os.path.join(args.archive_dir, os.path.basename(path))
+        attempts_changed = True
+        os.makedirs(args.failed_dir, exist_ok=True)
+        dest = os.path.join(args.failed_dir,
+                  os.path.basename(path))
         os.replace(path, dest)
-        print(f"posted {kind} for {target} in {channel_id} "
-              f"(bot message {bot_message_id})")
-
-    if changed:
-        save_json(args.ledger, ledger)
-        print("ledger updated")
-    if attempts_changed:
-        save_json(attempts_path, attempts)
-        print("attempts updated")
-    return 1 if failed else 0
-
+        print(f"ERROR posting {path}: {detail}; "
+           f"recorded as permanent failure, archived to "
+           f"{dest}", file=sys.stderr)
+        continue
+      print(f"ERROR posting {path}: {detail}", file=sys.stderr)
+      record_attempt(attempt_key, f"send_error: {detail}")
+      failed = True
+      continue
+    except Exception as exc:  # noqa: BLE001
+      print(f"ERROR posting {path}: {exc}", file=sys.stderr)
+      record_attempt(attempt_key, f"send_error: {exc}")
+      failed = True
+      continue
+    drop_attempt(attempt_key)
+    if kind == "transfer":
+      ledger["transfer_message_ids"].append(target)
+      transferred.add(target)
+    else:
+      digest_ids = ([str(x) for x in
+             item.get("digest_message_ids") or []]
+             if item.get("digest_strong_reasons")
+             else [target])
+      for mid in dict.fromkeys([target] + digest_ids):
+        if mid not in replied:
+          ledger["replied_message_ids"].append(mid)
+          replied.add(mid)
+    ledger["posts"].append({
+      "posted_at": now.isoformat(),
+      "kind": kind,
+      "dedupe_key": key,
+      "channel_id": posted_channel,
+      "target_message_id": target,
+      "bot_message_id": bot_message_id,
+      "reason": item.get("reason", ""),
+      "component": component or "",
+      "resend": bool(is_resend),
+      "dry_run": bool(args.dry_run),
+      **({"fallback": fallback} if fallback else {}),
+      **({k: item[k] for k in (
+        "vc_participant_id", "vc_participant_name",
+        "vc_event_message_id", "vc_event_at",
+        "exempt_kind", "cap_exempt",
+        "consecutive_exempt")
+       if item.get(k)}),
+      **({"digest_message_ids": digest_ids,
+        "digest_strong_reasons":
+        item.get("digest_strong_reasons") or
+        {target: ["target"]}}
+       if kind == "reply" else {}),
+      **({"forward_to_channel_id": forward_to,
+        "target_channel_id": channel_id}
+       if forward_to else {}),
+    })
+    changed = True
+    save_json(args.ledger, ledger)
+    os.makedirs(args.archive_dir, exist_ok=True)
+    dest = os.path.join(args.archive_dir, os.path.basename(path))
+    os.replace(path, dest)
+    print(f"posted {kind} for {target} in {channel_id} "
+       f"(bot message {bot_message_id})")
+  if changed:
+    save_json(args.ledger, ledger)
+    print("ledger updated")
+  if attempts_changed:
+    save_json(attempts_path, attempts)
+    print("attempts updated")
+  return 1 if failed else 0
+def main():
+  lock_path = DEFAULT_LEDGER + ".lock"
+  os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+  with open(lock_path, "a+", encoding="utf-8") as fh:
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    try:
+      return _main_locked()
+    finally:
+      fcntl.flock(fh, fcntl.LOCK_UN)
 if __name__ == "__main__":
-    sys.exit(main())
+  sys.exit(main())
