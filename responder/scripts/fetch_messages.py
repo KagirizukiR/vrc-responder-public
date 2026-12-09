@@ -11,6 +11,37 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 MAX_WORKERS = 6
+# API上限100で頭打ちし要求/実効をfetch_scopeへ。保持48はworkflow側。
+DISCORD_MESSAGE_LIMIT_MAX, SNAPSHOT_RETENTION = 100, 48
+FETCH_PURPOSES = {
+ "reply": "応答/直近/定期/長期候補。長期はこの取得範囲内の候補のみが対象で、範囲外の古い履歴は未取得",
+ "mention_scan": "応答トリガー(メンション/返信)検知のみ。定期/長期候補には使わない"}
+def effective_limit(requested):
+    try: value = int(requested)
+    except (TypeError, ValueError): value = DISCORD_MESSAGE_LIMIT_MAX
+    return max(1, min(DISCORD_MESSAGE_LIMIT_MAX, value))
+def fetched_channel(entry, count, **extra):
+    return {"id": entry["id"], "name": entry["name"],
+      "scope": entry["scope"],
+      "purpose": FETCH_PURPOSES.get(entry["scope"]),
+      "limit": entry["limit"], "fetched_count": count, **extra}
+def fetch_scope(reply_requested, scan_requested, messages, fetched):
+    """用途別取得範囲。truncated=上限到達で古い履歴が残りうる。"""
+    rl = effective_limit(reply_requested)
+    stamps = sorted(str(m["timestamp"]) for m in messages
+                    if m.get("timestamp"))
+    return {"reply_limit_per_channel": rl,
+      "reply_limit_requested": reply_requested,
+      "mention_scan_limit_per_channel": effective_limit(scan_requested),
+      "mention_scan_limit_requested": scan_requested,
+      "purposes": FETCH_PURPOSES,
+      "retention_snapshots": SNAPSHOT_RETENTION,
+      "oldest_message_at": stamps[0] if stamps else None,
+      "newest_message_at": stamps[-1] if stamps else None,
+      "truncated_channels": [c["id"] for c in fetched
+                             if c.get("truncated_possible")],
+      "longterm_scope": f"reply scopeの各channel最新{rl}件以内の候補のみ。"
+        "上限到達channelではそれより古い長期候補が未取得のまま残りうる"}
 
 API_BASE = "https://discord.com/api/v10"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -319,7 +350,9 @@ def main():
         notes_ref = {"channel_id": str(notes_cfg["channel_id"]),
                      "webhook_id": str(notes_cfg["webhook_id"])}
     response_cfg = config.get("response_module") or {}
-    limit = args.limit or config["limits"]["fetch_limit_per_channel"]
+    limit_requested = (args.limit
+                       or config["limits"]["fetch_limit_per_channel"])
+    limit = effective_limit(limit_requested)
 
     errors = []
     guild_id = None
@@ -354,7 +387,9 @@ def main():
                 errors.append({"channel_id": None, "error": errors_note})
 
     scan_cfg = config.get("mention_scan") or {}
-    scan_limit = args.limit or int(scan_cfg.get("limit_per_channel", 50))
+    scan_limit_requested = args.limit or int(
+        scan_cfg.get("limit_per_channel", 50))
+    scan_limit = effective_limit(scan_limit_requested)
     scan_types = {int(t) for t in scan_cfg.get(
         "channel_types", [0, 2, 5, 13])}
     target_ids = {str(c["id"]) for c in config["channels"]}
@@ -445,9 +480,8 @@ def main():
     for entry in plan:
         cid = entry["id"]
         if entry.get("container"):
-            fetched_channels.append({"id": cid, "name": entry["name"],
-                                     "scope": entry["scope"],
-                                     "container": True})
+            fetched_channels.append(
+                fetched_channel(entry, 0, container=True))
             continue
         try:
             raw_list = fetch_channel(token, cid, entry["limit"])
@@ -463,8 +497,10 @@ def main():
             print(f"WARNING: fetch {cid} ({entry['scope']}) failed: "
                   f"{exc}", file=sys.stderr)
             continue
-        fetched_channels.append({"id": cid, "name": entry["name"],
-                                 "scope": entry["scope"]})
+        # truncated_possible: 「長期候補なし」判定に使わない印
+        fetched_channels.append(fetched_channel(
+            entry, len(raw_list),
+            truncated_possible=len(raw_list) >= entry["limit"]))
         thread = entry.get("thread")
         for raw in raw_list:
             msg = normalise(
@@ -627,6 +663,9 @@ def main():
         "mention_scan_channels": mention_scan_channels,
         "threads": threads_index,
         "fetched_channels": fetched_channels,
+        "fetch_scope": fetch_scope(
+            limit_requested, scan_limit_requested, messages,
+            fetched_channels),
         "member_fallback_fetches": member_fallback_count,
         "referenced_fallback_fetches": referenced_fallback_count,
         "errors": errors,

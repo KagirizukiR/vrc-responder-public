@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components  # noqa: E402
 import dengon  # noqa: E402
+import phase_timing  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.environ.get("RESPONDER_REPO") or os.path.join(HERE, "..", ".."))
@@ -112,6 +113,12 @@ def decision_record(snapshot, result, fallback_allowed=True,
     "dengon_broadcast_due": dengon_due or [],
     "phase_ms": result.get("phase_ms"),
     "phase_s": result.get("phase_s"),
+    # decision_ms=選定内部のみ
+    "decision_ms": round(sum((result.get("phase_ms") or {}).get(k,0)
+      for k in phase_timing.DECISION_PHASES),1),
+    "trace_id": result.get("trace_id"),
+    "priority": phase_timing.priority_for(
+      result.get("component"), result.get("mention_kind")),
     "generator": _code_stamp(),
   }
 

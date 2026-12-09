@@ -8,6 +8,8 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 API_VERSION = 1
+def _dict(v):
+  return v if isinstance(v, dict) else {}
 
 def parse_ts(value):
   if isinstance(value, datetime):
@@ -18,7 +20,7 @@ def _message_id(message):
   return str((message or {}).get("id") or "")
 
 def metadata_projection(message, keys=None):
-  msg = message if isinstance(message, dict) else {}
+  msg = _dict(message)
   forbidden = {"content", "referenced_message"}
   if keys is None:
     return {
@@ -31,7 +33,7 @@ def metadata_projection(message, keys=None):
   }
 
 def is_human_message(message, bot_application_id=""):
-  msg = message if isinstance(message, dict) else {}
+  msg = _dict(message)
   if msg.get("author_bot") or msg.get("webhook_id"):
     return False
   message_type = msg.get("message_type")
@@ -71,7 +73,7 @@ def nonhuman_rejection_ids(messages, bot_application_id="",
 def has_required_role(message, required_role_id):
   if not required_role_id:
     return True
-  msg = message if isinstance(message, dict) else {}
+  msg = _dict(message)
   if isinstance(msg.get("author_has_required_role"), bool):
     return msg["author_has_required_role"]
   roles = msg.get("author_roles")  # old snapshot: list (or bool)
@@ -91,7 +93,7 @@ def ledger_excluded_ids(ledger, excluded_ids=None):
   try:
     import third_structure
   except ImportError:
-    ledger = ledger if isinstance(ledger, dict) else {}
+    ledger = _dict(ledger)
     return (
       {str(x) for x in ledger.get("replied_message_ids", [])}
       | {str(x) for x in ledger.get("failed_message_ids", [])}
@@ -124,10 +126,11 @@ def recent_pool(candidates, window_hours, now):
   pool.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
   return [msg for _ts, msg in pool]
 
-def _band_pool(candidates, edges, now, closed_end):
+def band_groups(candidates, edges, now, closed_end):
+  """非空帯[(edge,queue)]若い順。closed_end:上限帯/開始帯。"""
   edges = [float(edge) for edge in (edges or [])]
   if len(edges) < (2 if closed_end else 1):
-    return None
+    return []
   now = parse_ts(now)
   by_band = {}
   for ts, msg in candidates or []:
@@ -139,22 +142,36 @@ def _band_pool(candidates, edges, now, closed_end):
           if edges[i] <= age < edges[i + 1]),
           len(edges) - 2 if closed_end else len(edges) - 1)
     by_band.setdefault(band, []).append((ts, msg))
-  if not by_band:
+  def grp(band):
+    edge = edges[band + 1] if closed_end else edges[band]
+    return (int(edge) if edge.is_integer() else edge), sorted(
+      by_band[band], key=lambda p: (p[0], _message_id(p[1])))
+  return [grp(b) for b in sorted(by_band)]
+
+def interleave_band_groups(groups, rotation=0):
+  """rotation帯を先頭に各帯1件ずつ巡回(旧帯飢餓防止・到達保証)。"""
+  groups = [(edge, list(queue)) for edge, queue in (groups or [])
+            if queue]
+  if not groups:
     return None
-  band = min(by_band)
-  queue = sorted(by_band[band],
-         key=lambda pair: (pair[0], _message_id(pair[1])))
-  edge = edges[band + 1] if closed_end else edges[band]
-  return (int(edge) if edge.is_integer() else edge), queue
+  try:
+    start = int(rotation or 0) % len(groups)
+  except (TypeError, ValueError):
+    start = 0
+  ordered = groups[start:] + groups[:start]
+  return ordered[0][0], [q[d] for d in range(
+    max(len(q) for _e, q in ordered)) for _e, q in ordered
+    if d < len(q)]
 
-def periodic_band_pool(candidates, edges, now):
-  return _band_pool(candidates, edges, now, closed_end=True)
-
-def longterm_band_pool(candidates, edges, now):
-  return _band_pool(candidates, edges, now, closed_end=False)
+def periodic_band_groups(c, e, now): return band_groups(c, e, now, True)
+def longterm_band_groups(c, e, now): return band_groups(c, e, now, False)
+def periodic_band_pool(c, e, now, rotation=0):
+  return interleave_band_groups(periodic_band_groups(c, e, now), rotation)
+def longterm_band_pool(c, e, now, rotation=0):
+  return interleave_band_groups(longterm_band_groups(c, e, now), rotation)
 
 def home_channel_id(message):
-  msg = message if isinstance(message, dict) else {}
+  msg = _dict(message)
   return str(
     msg.get("parent_id") if msg.get("is_thread")
     else msg.get("channel_id") or "")
@@ -276,7 +293,7 @@ def voice_join_events(snapshot, config, ledger, now,
   for msg in snapshot.get("messages") or []:
     if isinstance(msg, dict) and msg.get("author_id"):
       authors[str(msg["author_id"])] = msg
-  ledger = ledger if isinstance(ledger, dict) else {}
+  ledger = _dict(ledger)
   done = {str(x) for x in ledger.get("replied_message_ids", [])}
   done |= {str(x) for x in ledger.get("failed_message_ids", [])}
   done |= {str(p.get("target_message_id") or "")

@@ -416,7 +416,8 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             else msg.get("channel_id")
         scope = msg.get("scope")
         action_route = voluntary_action.route(
-            msg.get("content"), dengon_flags(msg))
+            msg.get("content"), dengon_flags(msg),
+            context=_action_context(msg))
         dengon_ack = (
             kind is None
             and str(home_id) in target_channels
@@ -501,8 +502,12 @@ def _text_before_vc(queue, config):
         1 if components.channel_kind(pair[1], by_id) == "voice"
         else 0,))
 
-def periodic_band_pool(candidates, edges, now):
-    return components.periodic_band_pool(candidates, edges, now)
+def periodic_band_pool(c, e, now, rotation=0):
+    return components.periodic_band_pool(c, e, now, rotation)
+def _action_context(msg):
+    return {"mentions_bot": bool(msg.get("mentions_bot")),
+      "reply_to_bot": bool(msg.get("reply_to_bot")),
+      "channel_id": str(msg.get("channel_id") or "")}
 
 def longterm_band_edges(limits):
     edges = limits.get("longterm_band_edges_hours")
@@ -510,8 +515,45 @@ def longterm_band_edges(limits):
         edges = DEFAULT_LIMITS["longterm_band_edges_hours"]
     return sorted(edges)
 
-def longterm_band_pool(candidates, edges, now):
-    return components.longterm_band_pool(candidates, edges, now)
+def longterm_band_pool(c, e, now, rotation=0):
+    return components.longterm_band_pool(c, e, now, rotation)
+
+def band_rotation(ledger, component):
+    """帯回転位置=過去random投稿数(帯数回以内に全帯先頭)。"""
+    return sum(1 for post in (ledger or {}).get("posts", [])
+               if post.get("component") == component
+               and post.get("reason") == "random"
+               and not post.get("resend"))
+
+def rotated_band_queue(groups, ledger, snapshot_by_id, config,
+                       component):
+    """帯内多様化/VC後置後に巡回(全体sortは帯保証を壊す)。"""
+    prepared = [(edge, q) for edge, queue in groups or []
+      if (q := _text_before_vc(diversify_queue(
+        queue, ledger, snapshot_by_id), config))]
+    return components.interleave_band_groups(
+        prepared, band_rotation(ledger, component))
+
+def snapshot_coverage(snapshot):
+    """取得範囲明示。範囲外の古さは『候補なし』と区別不可。"""
+    scope = (snapshot or {}).get("fetch_scope") or {}
+    messages = (snapshot or {}).get("messages", [])
+    stamps = sorted(str(m["timestamp"]) for m in messages
+                    if m.get("timestamp"))
+    out = {"message_count": len(messages),
+      "oldest_message_at": scope.get("oldest_message_at")
+        or (stamps[0] if stamps else None),
+      "newest_message_at": scope.get("newest_message_at")
+        or (stamps[-1] if stamps else None)}
+    for key, skey in (("per_channel_limit", "reply_limit_per_channel"),
+        ("mention_scan_limit", "mention_scan_limit_per_channel"),
+        ("truncated_channels", "truncated_channels"),
+        ("retention_snapshots", "retention_snapshots")):
+        out[key] = scope.get(skey)
+    out["longterm_scope"] = scope.get("longterm_scope") or (
+        "snapshot保持範囲内の候補のみ。取得上限より古い履歴は"
+        "未取得であり長期候補なしとは判定しない")
+    return out
 
 def annotate_forward_target(target, config):
     home_id = _home_channel_id(target)
@@ -677,6 +719,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
             "transfer_required": transfer_required,
             "suppress_forward_fallback": suppress_forward_fallback,
             "cap_counts": cap_counts,
+            "snapshot_coverage": snapshot_coverage(snapshot),
             "recent": recent_stats,
             "api_label": (
                 "投稿" if (decision == "none" and reason in (
@@ -719,7 +762,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
                 kinds[str(chosen.get("id"))] == "dengon_ack")
             target["dengon_flags"] = dengon_flags(chosen)
             target["voluntary_action"] = voluntary_action.route(
-                chosen.get("content"), target["dengon_flags"])
+                chosen.get("content"), target["dengon_flags"],
+                context=_action_context(chosen))
             return result(
                 "reply", kinds[str(chosen.get("id"))],
                 component="response",
@@ -761,7 +805,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
         content_less = is_content_less(chosen)
         target["dengon_flags"] = dengon_flags(chosen)
         target["voluntary_action"] = voluntary_action.route(
-            chosen.get("content"), target["dengon_flags"])
+            chosen.get("content"), target["dengon_flags"],
+            context=_action_context(chosen))
         return result(
             "reply", "mention", component="response",
             stage_hours=_stage_of(ts, stages, now), target=target,
@@ -817,8 +862,10 @@ def decide(snapshot, ledger, config, now, rng, probability,
                       stage_hours=recent_window)
 
     if selection_mode == "longterm":
-        staged = longterm_band_pool(
-            random_candidates, longterm_band_edges(limits), now)
+        staged = rotated_band_queue(
+            components.longterm_band_groups(
+                random_candidates, longterm_band_edges(limits), now),
+            ledger, snapshot_by_id, config, "longterm")
         if not staged:
             return result("none", "no_longterm_candidates",
                           component="longterm")
@@ -828,8 +875,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "component_interval",
                           component="longterm",
                           stage_hours=stage_start)
-        queue = _text_before_vc(
-            diversify_queue(queue, ledger, snapshot_by_id), config)
         if not components.random_gate(
                 rng, limits["random_probability"]):
             return result("none", "random_gate",
@@ -842,8 +887,10 @@ def decide(snapshot, ledger, config, now, rng, probability,
             stage_hours=stage_start, targets=targets,
             contexts=contexts)
 
-    banded = periodic_band_pool(
-        random_candidates, periodic_band_edges(limits), now)
+    banded = rotated_band_queue(
+        components.periodic_band_groups(
+            random_candidates, periodic_band_edges(limits), now),
+        ledger, snapshot_by_id, config, "periodic")
     if banded:
         band_ceiling, queue = banded
         if component_interval_blocked(
@@ -851,8 +898,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "component_interval",
                           component="periodic",
                           stage_hours=band_ceiling)
-        queue = _text_before_vc(
-            diversify_queue(queue, ledger, snapshot_by_id), config)
         if b2caps["periodic_blocked"]:
             return result("none", "hourly_cap",
                           component="periodic",
@@ -874,8 +919,10 @@ def decide(snapshot, ledger, config, now, rng, probability,
                       stage_hours=recent_window)
     if selection_mode == "periodic":
         return result("none", "no_candidates")
-    staged = longterm_band_pool(
-        random_candidates, longterm_band_edges(limits), now)
+    staged = rotated_band_queue(
+        components.longterm_band_groups(
+            random_candidates, longterm_band_edges(limits), now),
+        ledger, snapshot_by_id, config, "longterm")
     if staged and not b2caps["longterm_blocked"]:
         stage_start, queue = staged
         if component_interval_blocked(
@@ -883,8 +930,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "component_interval",
                           component="longterm",
                           stage_hours=stage_start)
-        queue = _text_before_vc(
-            diversify_queue(queue, ledger, snapshot_by_id), config)
         if components.random_gate(rng, limits["random_probability"]):
             targets, contexts = _wake_targets(
                 queue, "longterm", pl_room, snapshot_by_id, config)
