@@ -1,46 +1,11 @@
 name: 返信投稿（公開側）
 
-# Posting moved from the PRIVATE repo to this PUBLIC shell
-# (approved by the owner 2026-12-07 03:08 JST): the private repo's
-# responder-post workflow consumed the private 2,000 Actions
-# minutes/month pool on every outbox push and every 30-minute
-# failsafe sweep. Public runners are free and unlimited, so the
-# post path now lives here, next to responder-recent.
-#
-# Triggers:
-#   * PRIMARY: a post-request PUSH from the VM hook
-#     (responder-detector). Whenever the private repo's
-#     responder/outbox/ holds unposted files, the hook mechanically
-#     commits and pushes a request file under post-requests/ in
-#     THIS repo (no LLM, no tokens). See the hook script.
-#   * INSURANCE: the */30 schedule below sweeps the outbox even if
-#     the VM/hook is down (the failsafe sweep semantics are
-#     unchanged: EVERY pending outbox file is processed on every
-#     run, and the ledger guard in post_reply.py makes
-#     re-processing safe -- no duplicates).
-#   * workflow_dispatch for manual runs.
-#
-# Each run:
-#   1. checks out this repo (code) and the PRIVATE data repo
-#      (KagirizukiR/vrc-news-discord) side by side,
-#   2. runs this repo's scripts against the private checkout
-#      (RESPONDER_REPO=data; no script copy into data),
-#   3. posts every pending responder/outbox/*.json with the bot
-#      token (message_reference replies, reactions, transfers),
-#   4. commits the ledger / posted / failed / outbox changes back
-#      to the PRIVATE repo. Message bodies exist only in the
-#      runner's memory and in the private repo -- never here.
-#
-# Required secrets in THIS repo (both already registered for
-# responder-recent):
-#   DISCORD_BOT_TOKEN   - the Discord bot token (posting here)
-#   PRIVATE_REPO_TOKEN  - fine-grained PAT, contents:write on
-#                         KagirizukiR/vrc-news-discord ONLY, with expiry
-#
-# The private repo's own responder-post.yml keeps workflow_dispatch
-# only (its push/schedule triggers were removed at the move), so
-# the two can never post the same file in parallel; the ledger
-# guard remains the failsafe dedupe of last resort.
+# Public code shell only. Primary trigger: VM hook pushes
+# post-requests/ when private outbox is non-empty; */30 schedule
+# is the failsafe sweep (every pending file, ledger guard dedupes).
+# Posts via bot token, commits ledger/archive to the private repo.
+# Private responder-post.yml is manual-only (never parallel post).
+# Secrets: DISCORD_BOT_TOKEN, PRIVATE_REPO_TOKEN (private contents).
 
 on:
   push:
@@ -56,6 +21,9 @@ on:
 permissions:
   contents: read
 
+# cancel=false is mandatory here: never interrupt a post run
+# (ledger commit-back is the duplicate guard). Pending slot is
+# replaced by the newest request; each run sweeps all outbox.
 concurrency:
   group: responder-post
   cancel-in-progress: false

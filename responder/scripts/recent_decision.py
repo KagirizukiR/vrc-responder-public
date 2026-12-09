@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import sys
 
@@ -28,8 +29,8 @@ TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
                "forward_to_channel_id", "component")
 
 
-def run_selection(snapshot, ledger, config, mode):
-    proc = subprocess.run(
+def _selection_proc(snapshot, ledger, config, mode):
+    return subprocess.run(
         [sys.executable, SELECT,
          "--snapshot", snapshot,
          "--ledger", ledger,
@@ -37,13 +38,34 @@ def run_selection(snapshot, ledger, config, mode):
          "--selection-mode", mode,
          "--brief"],
         capture_output=True, text=True)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr)
-        raise SystemExit(proc.returncode or 1)
-    return json.loads(proc.stdout)
 
 
-GENERATOR_VERSION = "b2-2026-12-08"
+
+
+def run_selections(snapshot, ledger, config, modes):
+    """Modes parallel (recent unblocked); failure exits
+    before any decision write, as sequential did."""
+    with ThreadPoolExecutor(max_workers=len(modes) + 1) as pool:
+        futures = {mode: pool.submit(
+            _selection_proc, snapshot, ledger, config, mode)
+            for mode in modes}
+        # Read-only due check rides the same pool.
+        due_future = pool.submit(
+            dengon_broadcast_due, snapshot)
+        procs = {mode: fut.result()
+                 for mode, fut in futures.items()}
+        broadcast_due = due_future.result()
+    results = {}
+    for mode in modes:
+        proc = procs[mode]
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stderr)
+            raise SystemExit(proc.returncode or 1)
+        results[mode] = json.loads(proc.stdout)
+    return results, broadcast_due
+
+
+GENERATOR_VERSION = "b2-2026-12-09"
 
 
 def _code_stamp():
@@ -274,10 +296,9 @@ def main():
     record_nonhuman_rejections(args.snapshot, args.ledger,
                                args.config)
     queue_voice_greetings(args.snapshot, args.ledger, args.config)
-    results = {}
-    for mode in ("recent", "periodic", "longterm"):
-        results[mode] = run_selection(
-            args.snapshot, args.ledger, args.config, mode)
+    results, broadcast_due = run_selections(
+        args.snapshot, args.ledger, args.config,
+        ("recent", "periodic", "longterm"))
     # 調停: 投稿フォールバックは全モード合算で候補ゼロのとき
     # だけ、recent decision に1回だけ付ける。
     any_candidate = any(
@@ -285,7 +306,6 @@ def main():
         or r.get("target") for r in results.values())
     all_fallback = all(r.get("fallback_post")
                        for r in results.values())
-    broadcast_due = dengon_broadcast_due(args.snapshot)
     for mode, output in (("recent", args.output),
                          ("periodic", args.periodic_output),
                          ("longterm", args.longterm_output)):

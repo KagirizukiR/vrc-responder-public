@@ -20,15 +20,22 @@ Writes one snapshot JSON to responder/inbox/. Rules:
   reply-target parents get scope "reply", others mention_scan.
 - per-channel failure recorded in errors, never aborts the fetch;
   exit non-zero only if token missing or no reply channel fetched.
+- independent API reads bounded-parallel (MAX_WORKERS),
+  assembled in original order (scope/format unchanged);
+  429 retries honour Retry-After (bounded).
 """
 
 import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+
+MAX_WORKERS = 6
 
 API_BASE = "https://discord.com/api/v10"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,8 +58,37 @@ def api_get(token, path):
         },
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 or attempt == 2:
+                raise
+            delay = exc.headers.get("Retry-After") \
+                if exc.headers else None
+            try:
+                delay = float(delay)
+            except (TypeError, ValueError):
+                delay = attempt + 1
+            time.sleep(min(max(delay, 0.1), 5.0))
+
+
+def _parallel(fn, items):
+    """[(value, exc)] in input order."""
+    items = list(items)
+    if not items:
+        return []
+    with ThreadPoolExecutor(
+            max_workers=min(MAX_WORKERS, len(items))) as pool:
+        futures = [pool.submit(fn, item) for item in items]
+        out = []
+        for fut in futures:
+            try:
+                out.append((fut.result(), None))
+            except Exception as exc:  # noqa: BLE001
+                out.append((None, exc))
+    return out
 
 
 def fetch_channel(token, channel_id, limit):
@@ -517,41 +553,54 @@ def main():
             and "author_roles" in m}
         req_id = str((config.get("required_role")
                       or {}).get("id") or "")
-        for user_id in sorted(missing):
-            try:
-                roles = fetch_member_roles(token, guild_id, user_id)
-            except Exception as exc:  # noqa: BLE001
+        missing = sorted(missing)
+        member_fallback_count = len(missing)
+        roles_by_user = {}
+        for user_id, (roles, exc) in zip(missing, _parallel(
+                lambda uid: fetch_member_roles(
+                    token, guild_id, uid), missing)):
+            if exc is not None:
                 print(f"WARNING: member fetch {user_id} failed: {exc}",
                       file=sys.stderr)
                 roles = []
-            member_fallback_count += 1
-            for msg in messages:
-                if msg["author_id"] == user_id and \
-                        msg.get("author_roles") is None and \
-                        "author_roles" in msg:
-                    if req_id and req_id in roles:
-                        msg["author_has_required_role"] = True
-                    del msg["author_roles"]
+            roles_by_user[user_id] = roles
+        for msg in messages:
+            if msg.get("author_roles") is None and \
+                    "author_roles" in msg:
+                if req_id and req_id in roles_by_user.get(
+                        msg["author_id"], []):
+                    msg["author_has_required_role"] = True
+                del msg["author_roles"]
     for msg in messages:
         msg.pop("author_roles", None)
     stage_mention_scan(messages)
 
-    referenced_fallback_count = 0
-    ref_cache = {}
+    ref_keys = []
+    seen_ref_keys = set()
     for msg in messages:
         ref_id = msg.get("referenced_message_id")
         if not ref_id or msg.get("referenced_message") is not None:
             continue
         key = (msg["channel_id"], str(ref_id))
-        if key not in ref_cache:
-            try:
-                raw_ref = fetch_single_message(token, key[0], key[1])
-                ref_cache[key] = normalise_reference(raw_ref)
-            except Exception as exc:  # noqa: BLE001
-                print(f"WARNING: referenced fetch {key} failed: {exc}",
-                      file=sys.stderr)
-                ref_cache[key] = None
-            referenced_fallback_count += 1
+        if key not in seen_ref_keys:
+            seen_ref_keys.add(key)
+            ref_keys.append(key)
+    referenced_fallback_count = len(ref_keys)
+    ref_cache = {}
+    for key, (raw_ref, exc) in zip(ref_keys, _parallel(
+            lambda k: fetch_single_message(token, k[0], k[1]),
+            ref_keys)):
+        if exc is not None:
+            print(f"WARNING: referenced fetch {key} failed: {exc}",
+                  file=sys.stderr)
+            ref_cache[key] = None
+        else:
+            ref_cache[key] = normalise_reference(raw_ref)
+    for msg in messages:
+        ref_id = msg.get("referenced_message_id")
+        if not ref_id or msg.get("referenced_message") is not None:
+            continue
+        key = (msg["channel_id"], str(ref_id))
         msg["referenced_message"] = ref_cache[key]
         flags = reply_flags(
             msg["referenced_message"], bot_id, notes_ref,
@@ -596,6 +645,18 @@ def main():
             if participant_id.isdigit() and \
                     participant_id not in voice_ids:
                 voice_ids.append(participant_id)
+    unknown_voice = [pid for pid in voice_ids[:20]
+                     if pid not in known_authors] \
+        if guild_id else []
+    voice_members = {}
+    for pid, (member, exc) in zip(unknown_voice, _parallel(
+            lambda pid: fetch_guild_member(token, guild_id, pid),
+            unknown_voice)):
+        if exc is not None:
+            print(f"WARNING: voice participant fetch "
+                  f"{pid} failed: {exc}", file=sys.stderr)
+        else:
+            voice_members[pid] = member
     for participant_id in voice_ids[:20]:
         known = known_authors.get(participant_id)
         if known is not None:
@@ -604,20 +665,15 @@ def main():
                 "bot": bool(known.get("author_bot")),
             }
             continue
-        if not guild_id:
+        member = voice_members.get(participant_id)
+        if member is None:
             continue
-        try:
-            member = fetch_guild_member(
-                token, guild_id, participant_id)
-            user = member.get("user") or {}
-            voice_participants[participant_id] = {
-                "name": user.get("global_name")
-                        or user.get("username", ""),
-                "bot": bool(user.get("bot")),
-            }
-        except Exception as exc:  # noqa: BLE001
-            print(f"WARNING: voice participant fetch "
-                  f"{participant_id} failed: {exc}", file=sys.stderr)
+        user = member.get("user") or {}
+        voice_participants[participant_id] = {
+            "name": user.get("global_name")
+                    or user.get("username", ""),
+            "bot": bool(user.get("bot")),
+        }
     snapshot = {
         "fetched_at": now.isoformat(),
         "bot_application_id": bot_id,

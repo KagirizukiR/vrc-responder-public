@@ -1,41 +1,15 @@
 name: 直近・定期返信（公開側）
 
-# Split design (approved by the owner 2026-12-06 22:30 JST):
-# this PUBLIC repository holds code only — no snapshots, no ledger, no
-# logs. Scheduled runs are free and unlimited on public repos, which
-# removes the private repo's 2,000 Actions-minutes/month ceiling and
-# keeps the */5 cadence meaningful.
-#
-# Timer model (approved by the owner 2026-12-07 00:29 JST): the
-# primary trigger is now a fetch-request PUSH from the VM hook
-# (responder-detector). The hook acts as a plain timer: every
-# 3 minutes it unconditionally commits and pushes a request file
-# under fetch-requests/ in THIS repo, and that push starts this
-# workflow. GitHub's schedule firing was thinned to roughly one run
-# per hour in practice, so the */5 schedule below is kept only as
-# insurance in case the VM/hook is down; workflow_dispatch likewise.
-# The old freshness fallback (fire only when the latest snapshot was
-# stale) is abolished — the timer never inspects snapshot age.
-#
-# Each run:
-#   1. checks out this repo (code) and the PRIVATE data repo
-#      (KagirizukiR/vrc-news-discord) side by side,
-#   2. runs this repo's scripts against the private checkout
-#      (RESPONDER_REPO=data; no script copy into data),
-#   3. fetches a fresh snapshot with the bot token and computes the
-#      recent + periodic decisions (set operations only, no LLM),
-#   4. commits snapshot / recent+periodic+longterm decision.json back to the
-#      PRIVATE repo. Message bodies exist only in the runner's memory
-#      and in the private repo — never in this public repo.
-#
-# Required secrets in THIS repo:
-#   DISCORD_BOT_TOKEN   - the Discord bot token (read messages only here)
-#   PRIVATE_REPO_TOKEN  - fine-grained PAT, contents:write on
-#                         KagirizukiR/vrc-news-discord ONLY, with expiry
+# Public code shell only (no snapshots/ledger/logs; free runners).
+# Primary trigger: VM hook timer pushes fetch-requests/ every 60s.
+# Schedule is insurance only. Runs this repo's scripts against the
+# private data checkout (RESPONDER_REPO=data), fetches a snapshot,
+# computes decisions (no LLM), commits back to the private repo.
+# Secrets: DISCORD_BOT_TOKEN, PRIVATE_REPO_TOKEN (private contents).
 
 on:
   # Primary trigger (timer model, 2026-12-07): the VM hook pushes a
-  # fetch-request file every 3 minutes. This workflow's own commits
+  # fetch-request file every 60 seconds. This workflow's own commits
   # land in the PRIVATE repo, never here, and request files are only
   # ever added by the hook — so this can never loop.
   push:
@@ -56,6 +30,10 @@ on:
 permissions:
   contents: read
 
+# cancel=false: running run is protected and the single pending
+# slot is replaced by the newest request, so a stale fetch never
+# queues ahead of a fresher one; cancel=true could livelock at
+# the 60s cadence and interrupt commit-back.
 concurrency:
   group: responder-recent
   cancel-in-progress: false
@@ -131,9 +109,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          # Retention: keep the newest 48 snapshots in the working
-          # tree (about 2.4h at the 3-minute cadence). Older bodies
-          # remain in git history; this only bounds clone size.
+          # Retention: newest 48 snapshots only (bounds clone
+          # size; older bodies remain in git history).
           ls responder/inbox/snapshot-*.json 2>/dev/null | sort | head -n -48 | xargs -r rm -f
           mkdir -p responder/inbox responder/recent responder/periodic responder/longterm
           touch responder/recent/decision.json responder/periodic/decision.json responder/longterm/decision.json
