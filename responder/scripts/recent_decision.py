@@ -58,7 +58,7 @@ def _code_stamp():
   digest = hashlib.sha256()
   for name in ("select_target.py", "third_structure.py",
         "cap_accounting.py", "components.py",
-        "dengon.py", "recent_decision.py"):
+        "dengon.py", "recent_decision.py", "phase_timing.py"):
     path = os.path.join(HERE, name)
     if os.path.exists(path):
       with open(path, "rb") as fh:
@@ -110,6 +110,8 @@ def decision_record(snapshot, result, fallback_allowed=True,
     "fallback_post": fallback,
     # 伝言期限（recentのみ、hook wake条件）
     "dengon_broadcast_due": dengon_due or [],
+    "phase_ms": result.get("phase_ms"),
+    "phase_s": result.get("phase_s"),
     "generator": _code_stamp(),
   }
 

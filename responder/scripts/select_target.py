@@ -10,22 +10,26 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 def _load_sibling(name):
+    # sibling解決統一: sys.modules再利用→HERE→RESPONDER_REPO順。
+    # sys.path依存のimportと混在させない（public実行で解決が割れる）。
+    if name in sys.modules:
+        return sys.modules[name]
     here=os.path.dirname(os.path.abspath(__file__))
-    path=os.path.join(here,name+".py")
-    if not os.path.exists(path):
-        repo=os.environ.get("RESPONDER_REPO",os.path.expanduser("~/workspace/vrc-news-discord"))
-        path=os.path.join(repo,"responder","scripts",name+".py")
+    repo=os.environ.get("RESPONDER_REPO",os.path.expanduser("~/workspace/vrc-news-discord"))
+    candidates=[os.path.join(here,name+".py"),
+                os.path.join(repo,"responder","scripts",name+".py")]
+    path=next((p for p in candidates if os.path.exists(p)),None)
+    if path is None:
+        raise ImportError("sibling not found: "+name)
     spec=importlib.util.spec_from_file_location(name,path)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    module=importlib.util.module_from_spec(spec)
+    sys.modules[name]=module;spec.loader.exec_module(module)
     return module
 cap_accounting=_load_sibling("cap_accounting")
 components=_load_sibling("components")
 voluntary_action=_load_sibling("voluntary_action")
 phase_timing=_load_sibling("phase_timing")
-try:
-    import third_structure
-except ImportError:
-    third_structure = None
+third_structure=_load_sibling("third_structure")
 
 DEFAULT_LIMITS={"recent_window_hours":3,"recent_max_simultaneous_replies":3,"recent_max_posts_per_hour":30,"periodic_max_posts_per_hour":20,"longterm_band_edges_hours":[168,720,2160,4320,8760,26280,43800,87600],"recent_post_max_per_hour":30,"periodic_longterm_max_per_hour":20,"interval_seconds":0,"combined_max_posts_per_hour":50,"cooldown_minutes":0,"periodic_min_age_hours":3,"periodic_band_edges_hours":[3,6,12,24,72,168],"random_probability":1.0,"max_consecutive_text_replies":2,"periodic_min_interval_minutes":10,"longterm_min_interval_minutes":30}
 
@@ -690,6 +694,10 @@ def decide(snapshot, ledger, config, now, rng, probability,
                 "no_candidates", "no_recent_candidates",
                 "no_periodic_candidates",
                 "no_longterm_candidates"),
+            # phase_s転送: decision→decision.json→hook wake payload。
+            **({"phase_ms": timing.summary()["phase_ms"],
+                "phase_s": timing.summary()["phase_s"]}
+               if timing else {}),
         }
 
     if timing:timing.mark("decision")
@@ -980,7 +988,9 @@ def main():
     result = decide(
         snapshot, ledger, config, now, rng, args.random_probability,
         excluded_ids=excluded_ids,
-        selection_mode=args.selection_mode
+        selection_mode=args.selection_mode,
+        timing=phase_timing.Trace(module="select_target",
+                                  process="decision")
     )
     if args.brief:
         result = brief_result(result)
