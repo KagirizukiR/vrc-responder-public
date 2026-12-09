@@ -110,12 +110,7 @@ def append_tag(text, name, now):
 
 
 def ledger_records(ledger):
-    """Tag records keyed by message/file id from the ledger.
-
-    Ledger may carry ``tags`` {id: tag-string}, ``rejected_message_ids``
-    (却下台帳), ``replied_message_ids`` (返信済台帳) and
-    ``noted_message_ids``. Missing keys default empty (back-compat).
-    """
+    """Tag records keyed by message/file id from the ledger."""
     ledger = ledger if isinstance(ledger, dict) else {}
     return {
         "tags": {str(k): str(v) for k, v in
@@ -298,15 +293,10 @@ def cap_status_b2(counts, limits=None):
     return cap_accounting.cap_status_from_counts(counts, limits)
 
 
-def revival_candidates(ledger, now, min_age_days=7):
-    """返信済台帳復活: replied >7d ago, not already re-replyable.
-
-    Mechanical scan only; the LLM judges 極端に面白い/慎重判断
-    before tagging. Returns [{id, replied_at, tags}].
-    """
-    now = parse_ts(now)
-    rec = ledger_records(ledger)
-    latest = {}
+def revival_candidates(ledger, now, min_age_days=7, limit=20):
+    """返信済復活候補: >7d, oldest first, daily cap (queue繰越)."""
+    import hashlib
+    now, rec, latest = parse_ts(now), ledger_records(ledger), {}
     for post in (ledger or {}).get("posts", []):
         tid = str(post.get("target_message_id") or "")
         if not tid or post.get("kind", "reply") != "reply":
@@ -318,15 +308,22 @@ def revival_candidates(ledger, now, min_age_days=7):
         if tid not in latest or ts > latest[tid]:
             latest[tid] = ts
     out = []
-    for mid in sorted(rec["replied"]):
+    for mid in rec["replied"]:
         ts = latest.get(mid)
         if ts is None or now - ts <= timedelta(days=min_age_days):
             continue
         if re_replyable(ledger, mid):
             continue
+        judged = [t["at"] for t in parse_tags(rec["tags"].get(mid, ""))
+                  if t["name"] == "再返信済"]
+        if judged and max(judged) >= fmt_tag_time(ts):
+            continue
         out.append({"id": mid, "replied_at": ts.isoformat(),
+                    "hash": hashlib.sha256(
+                        (mid + ts.isoformat()).encode()).hexdigest()[:12],
                     "tags": rec["tags"].get(mid, "")})
-    return out
+    out.sort(key=lambda c: (c["replied_at"], c["id"]))
+    return out if limit is None else out[:limit]
 
 
 def post_file_eligible(tag_text, now, min_age_days=7):

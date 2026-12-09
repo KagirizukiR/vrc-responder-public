@@ -1,150 +1,25 @@
 #!/usr/bin/env python3
-"""Fetch recent messages from the responder target channels (Actions side).
+"""Fetch recent messages (GitHub Actions only; bot token via env).
 
-Runs ONLY inside GitHub Actions, where the bot token is available as the
-DISCORD_BOT_TOKEN secret (passed in via the environment). The Muse VM
-never sees the token.
-
-For each configured channel, GET /channels/{id}/messages?limit=N with the
-bot token, normalise the result, and write one snapshot JSON file to
-responder/inbox/. The VM hook/worker later pulls the snapshot and decides
-whether/what to reply.
-
-Role information (spec change 2026-12-05 23:57 JST, corrected 23:58:
-random replies are limited to members holding the configured required
-role, e.g. 認証持ち; mentions are exempt -- that distinction is applied
-downstream in select_target.py, this script just records the roles):
-  * the guild id is derived from GET /channels/{first_id} (guild_id)
-  * the guild role list (id + name) comes from GET /guilds/{id}/roles
-    and is stored in the snapshot as "guild_roles"; the configured
-    required role name is resolved to its id there ("required_role")
-  * each message's author roles come from the message object's
-    "member.roles" field (partial guild member attached to messages
-    fetched in guild channels). If a message has no "member" field,
-    the author's roles are fetched once per unique author via
-    GET /guilds/{id}/members/{user_id} as a fallback. If that also
-    fails, author_roles stays empty, which downstream (select_target.py)
-    treats as NOT holding the required role (fail-closed).
-
-Reply context (spec change 2026-12-06 00:15 JST): when a member
-mentions the bot inside a reply to another message, the bot must read
-the original message to understand the context. For each fetched
-message this script therefore records, next to referenced_message_id:
-  * "referenced_message": the original message (author + content),
-    taken from the "referenced_message" object Discord embeds in the
-    message payload for replies, when present
-  * if the payload carries a message_reference but no embedded
-    referenced_message, the original is fetched individually with
-    GET /channels/{channel_id}/messages/{message_id} (replies always
-    reference a message in the same channel) and embedded the same
-    way. Failures leave referenced_message as None; select_target.py
-    then falls back to a same-id message inside the snapshot, and
-    reports the reference as unresolved if neither works.
-
-Mention scan (spec change 2026-12-06 01:51 JST): あ〜る directed that
-mentions be answered in ANY guild channel the bot can read, not only
-the reply targets. This script therefore also fetches every other
-message-capable guild channel and tags the messages by scope:
-  * "scope": "reply"        -- the configured reply targets
-                               (config.json "channels"); random
-                               replies are chosen only from these
-  * "scope": "mention_scan" -- every other guild channel returned by
-                               GET /guilds/{guild_id}/channels whose
-                               type can hold messages (0 text,
-                               2 voice, 5 announcement, 13 stage),
-                               fetched at mention_scan.limit_per_channel
-                               (default 50, smaller than the targets)
-                               purely so select_target.py can detect
-                               mentions there
-Each message also carries "channel_name". The snapshot lists the scan
-channels under "mention_scan_channels" and every fetched channel
-under "fetched_channels". A channel the bot cannot read fails with
-HTTP 403; that is recorded in the snapshot errors with
-scope="mention_scan" and the channel is simply absent from mention
-detection (the fetch as a whole does not fail). Downstream, a reply
-queued for a channel the bot cannot post to is handled by
-post_reply.py's permanent-failure recording (no retry loop).
-
-Threads (spec change 2026-12-06 03:12 JST): あ〜る directed that
-threads inside the server be read and covered too. This script
-therefore also enumerates threads and fetches their recent
-messages into the same snapshot:
-  * active threads: GET /guilds/{guild_id}/threads/active
-  * archived public threads: GET /channels/{parent_id}/threads/
-    archived/public for every guild channel that can hold threads
-    (types 0 text, 5 announcement, 15 forum, 16 media), capped per
-    channel; private archived threads are not enumerated (the API
-    only exposes ones the bot has joined, via a different route --
-    noted as a limitation)
-  * a thread whose parent is a reply target gets scope "reply"
-    (this is how a forum-type reply target such as ラウンジ is
-    covered: the forum itself holds no messages, its threads do);
-    every other thread gets scope "mention_scan"
-  * thread messages carry "is_thread": true plus "parent_id" /
-    "parent_name"; their channel_id is the thread's own id, which
-    is also where a reply is posted (POST /channels/{thread_id}/
-    messages), so no downstream special-casing is needed for
-    mentions. The snapshot lists the covered threads under
-    "threads".
-  * container channels (types 15 forum / 16 media) hold no messages
-    themselves: when one is a reply target or a scan channel, its
-    own message fetch is skipped and its threads carry the content.
-The merged thread list is capped (newest first by snowflake id) so
-a thread-heavy server cannot blow up the snapshot.
-
-Webhook posts (spec change 2026-12-06 02:29 JST): the bunshin's notes
-in 分身ちゃんのノート are posted through the news pipeline's webhook
-route (news/note/ -> DISCORD_WEBHOOK_URL_NOTE), so they arrive as
-webhook-user posts, not as the bot's own messages. normalise therefore
-records each message's "webhook_id" (None for non-webhook messages),
-and select_target.py excludes webhook posts from reply candidates
-explicitly (they also carry author_bot=true, so this is a second,
-independent guard).
-
-Reply classification (spec change 2026-12-06 03:27 JST; response
-module expanded 2026-12-06): a member can reply to one of the
-bot's posts WITHOUT a mention ping (their client's "mention on
-reply" setting is off); such a reply is still addressed to the
-bot. normalise therefore records metadata flags (see reply_flags):
-"reply_to_bot", "reply_to_note" (the bunshin's webhook notes),
-"reply_to_webhook" (any webhook original), and
-"reply_to_news_webhook" (a Muse news/function webhook channel in
-config response_module, note excluded). "reply_ping" records
-whether the referenced author is in the mentions list, when that
-can be determined. select_target.py treats bot/note/news-webhook
-replies as response triggers; news-webhook replies also get a
-transfer notice. The single-message fallback in main() recomputes
-the flags after it fills a missing referenced_message. If the
-original cannot be resolved at all (deleted, or the fallback fetch
-failed), the flags stay false and the reply is undetectable -- the
-same limitation as the reply-context feature above.
-
-Embed bodies (2026-12-08 JST, あ〜る): voice-log events from
-Carl-bot arrive as embeds with empty message content. normalise
-therefore records bounded embed text (title/description/author/
-footer/fields) next to embed_count so downstream code can identify
-the event and participant without another Discord request.
-
-Image posts (spec change 2026-12-06 23:49 JST, あ〜る): the bunshin
-must be able to actually LOOK at posted images and react to them.
-normalise therefore records, per message, an "attachments" list
-(url / content_type / filename / size) next to the counts, and the
-snapshot carries the guild's custom emoji list ("guild_emojis":
-id + name + animated) from GET /guilds/{id}/emojis, so the judge
-phase can download an image, view it, and pick a fitting reaction
-emoji (unicode or a guild custom emoji as "name:id"). Emoji/reaction
-posting itself lives in post_reply.py.
-
-For the voice channel (りびんぐ＆寝室), messages are read from / sent to
-the voice channel's own id: Discord attaches a text chat (VC chat) to a
-voice channel under the same channel id.
-
-Usage:
-  DISCORD_BOT_TOKEN=... python3 fetch_messages.py [--limit 50]
-                                                  [--output-dir DIR]
-Exits non-zero if the token is missing or every channel fetch fails.
-A per-channel failure is recorded in the snapshot instead of aborting,
-so one bad channel never blocks the rest.
+Writes one snapshot JSON to responder/inbox/. Rules:
+- scope "reply"=configured targets (random replies only here);
+  "mention_scan"=every other readable guild channel/thread at
+  mention_scan.limit_per_channel, for mention detection anywhere.
+  Non-trigger mention_scan messages keep body+metadata skeleton
+  only (no embeds/attachment descriptors/referenced body).
+- author_has_required_role is a bool (member.roles, else member
+  endpoint fallback, else absent=fail-closed); role lists and
+  falsy fields are not stored. Old snapshots with author_roles
+  lists remain readable downstream.
+- referenced_message embedded/fetched for reply context; flags
+  reply_to_bot/note/webhook/news_webhook + reply_ping recorded.
+- attachments descriptors (url/content_type/filename) and
+  guild_emojis (id/name, animated only if true) for image
+  viewing/reaction; bounded embed text for voice-log events.
+- threads: active + archived public, capped newest-first;
+  reply-target parents get scope "reply", others mention_scan.
+- per-channel failure recorded in errors, never aborts the fetch;
+  exit non-zero only if token missing or no reply channel fetched.
 """
 
 import argparse
@@ -157,8 +32,10 @@ from datetime import datetime, timezone
 
 API_BASE = "https://discord.com/api/v10"
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(HERE, "..", "config.json")
-DEFAULT_OUT_DIR = os.path.join(HERE, "..", "inbox")
+# Actions: code=public shell, data=private checkout (RESPONDER_REPO).
+DATA = os.path.join(os.environ.get("RESPONDER_REPO") or os.path.join(HERE, "..", ".."), "responder")
+CONFIG_PATH = os.path.join(DATA, "config.json")
+DEFAULT_OUT_DIR = os.path.join(DATA, "inbox")
 
 
 def load_config():
@@ -198,21 +75,13 @@ def fetch_guild_roles(token, guild_id):
 
 
 def fetch_guild_emojis(token, guild_id):
-    """Guild custom emoji list (name + id + animated flag).
-
-    Spec 2026-12-06 23:49 JST (あ〜る): reactions to image posts
-    may use the server's own custom emojis, of which this guild
-    has many. The list is stored in the snapshot so the judge
-    phase can pick one by name and queue it as "name:id". Only
-    metadata is stored, never image data.
-    """
+    """Guild custom emoji list (name + id + animated flag)."""
     emojis = api_get(token, f"/guilds/{guild_id}/emojis")
-    return [
-        {"id": str(e.get("id")), "name": e.get("name", ""),
-         "animated": bool(e.get("animated"))}
-        for e in emojis or []
-        if e.get("id") and e.get("name")
-    ]
+    return [_compact({"id": str(e.get("id")),
+                      "name": e.get("name", ""),
+                      "animated": bool(e.get("animated"))})
+            for e in emojis or []
+            if e.get("id") and e.get("name")]
 
 
 def fetch_guild_channels(token, guild_id):
@@ -255,50 +124,36 @@ def fetch_single_message(token, channel_id, message_id):
         token, f"/channels/{channel_id}/messages/{message_id}")
 
 
-def content_metadata(raw):
-    """Counts/flags for non-text message payloads.
+def _compact(obj):
+    return {k: v for k, v in obj.items()
+            if v or k in ("content", "id", "timestamp")
+            or k == "author_roles" and v is None}
 
-    A response trigger can have empty text content while still
-    carrying an attachment, embed, sticker, poll, or components.
-    Record only the kinds and counts, never extra payload bodies,
-    so candidate selection and detail reading can tell that the
-    message was not necessarily empty.
-    """
+
+def content_metadata(raw):
+    """Counts/flags for non-text message payloads."""
     raw = raw if isinstance(raw, dict) else {}
-    return {
+    return _compact({
         "attachment_count": len(raw.get("attachments") or []),
         "embed_count": len(raw.get("embeds") or []),
         "sticker_count": len(raw.get("sticker_items") or []),
         "has_poll": bool(raw.get("poll")),
         "component_count": len(raw.get("components") or []),
-    }
+    })
 
 
 def attachment_details(raw):
-    """Attachment descriptors for one message (spec 2026-12-06
-    23:49 JST, あ〜る: image posts must be viewable by the judge).
-
-    Counts alone cannot be reacted to: the judge phase needs the
-    image itself. Record, per attachment, the CDN url, the
-    content_type Discord reports, the filename, and the pixel size
-    when present. URLs are Discord CDN links (they expire after
-    roughly a day, which is fine: judging happens within hours of
-    the fetch). The judge downloads the image from the url and
-    actually looks at it before deciding the reaction.
-    """
+    """Attachment descriptors for one message."""
     raw = raw if isinstance(raw, dict) else {}
     out = []
     for att in raw.get("attachments") or []:
         if not isinstance(att, dict):
             continue
-        out.append({
-            "id": str(att.get("id") or ""),
+        out.append(_compact({
             "url": att.get("url") or "",
             "content_type": att.get("content_type") or "",
             "filename": att.get("filename") or "",
-            "width": att.get("width"),
-            "height": att.get("height"),
-        })
+        }))
     return out
 
 
@@ -308,14 +163,7 @@ def _bounded_text(value, limit=1000):
 
 
 def embed_details(raw):
-    """Bounded embed bodies for one message.
-
-    Discord returns the full embed objects in the message payload;
-    counts alone made Carl-bot voice-log events indistinguishable.
-    Keep the text-bearing parts needed downstream (title,
-    description, author, footer and fields), with conservative
-    caps so a pathological embed cannot bloat every snapshot.
-    """
+    """Bounded embed bodies for one message."""
     raw = raw if isinstance(raw, dict) else {}
     out = []
     for embed in (raw.get("embeds") or [])[:10]:
@@ -327,27 +175,25 @@ def embed_details(raw):
         for field in (embed.get("fields") or [])[:25]:
             if not isinstance(field, dict):
                 continue
-            fields.append({
+            fields.append(_compact({
                 "name": _bounded_text(field.get("name"), 256),
                 "value": _bounded_text(field.get("value"), 1024),
                 "inline": bool(field.get("inline")),
-            })
-        out.append({
+            }))
+        out.append(_compact({
             "title": _bounded_text(embed.get("title"), 256),
             "description": _bounded_text(
                 embed.get("description"), 4096),
             "url": _bounded_text(embed.get("url"), 1024),
             "color": embed.get("color"),
             "timestamp": embed.get("timestamp") or "",
-            "author": {
+            "author": _compact({
                 "name": _bounded_text(author.get("name"), 256),
-                "url": _bounded_text(author.get("url"), 1024),
-            },
-            "footer": {
-                "text": _bounded_text(footer.get("text"), 2048),
-            },
+                "url": _bounded_text(author.get("url"), 1024)}),
+            "footer": _compact({
+                "text": _bounded_text(footer.get("text"), 2048)}),
             "fields": fields,
-        })
+        }))
     return out
 
 
@@ -356,7 +202,7 @@ def normalise_reference(raw_ref):
     if not isinstance(raw_ref, dict):
         return None
     author = raw_ref.get("author", {}) or {}
-    return {
+    return _compact({
         "id": str(raw_ref.get("id")),
         "channel_id": str(raw_ref.get("channel_id")),
         "author_id": str(author.get("id", "")),
@@ -381,21 +227,11 @@ def normalise_reference(raw_ref):
         "message_type": raw_ref.get("type"),
         "message_flags": raw_ref.get("flags") or 0,
         "timestamp": raw_ref.get("timestamp", ""),
-    }
+    })
 
 
 def reply_flags(ref, bot_id, notes_ref, news_webhook_channel_ids=None):
-    """Classify a message's reference (what it replies to).
-
-    Returns a metadata-only dict:
-      reply_to_bot -- referenced original was posted by the bot.
-      reply_to_note -- referenced original is a bunshin webhook note.
-      reply_to_webhook -- referenced original carries any webhook_id.
-      reply_to_news_webhook -- referenced original is a webhook post
-        in a configured Muse news/function channel, excluding note.
-      referenced_webhook_id -- webhook id of the original, or None.
-    An unresolved reference yields all False / None.
-    """
+    """Classify a message's reference (what it replies to)."""
     flags = {
         "reply_to_bot": False,
         "reply_to_note": False,
@@ -425,7 +261,8 @@ def reply_flags(ref, bot_id, notes_ref, news_webhook_channel_ids=None):
     return flags
 
 
-def normalise(raw, bot_id, notes_ref=None, response_cfg=None):
+def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
+              required_role_id=None):
     author = raw.get("author", {})
     mentions = raw.get("mentions", []) or []
     content = raw.get("content", "") or ""
@@ -442,7 +279,7 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None):
     mention_ids = {str(u.get("id")) for u in mentions}
     reply_ping = bool(
         ref_norm and str(ref_norm.get("author_id") or "") in mention_ids)
-    return {
+    return _compact({
         "id": str(raw.get("id")),
         "channel_id": str(raw.get("channel_id")),
         "author_id": str(author.get("id", "")),
@@ -460,11 +297,15 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None):
         # Guild roles of the author at fetch time (role id strings).
         # None means the raw message carried no member object at all;
         # main() replaces None via the member-endpoint fallback.
-        "author_roles": (
-            [str(r) for r in (member.get("roles") or [])]
+        # Bool only (role list never leaves fetch); None=unknown,
+        # resolved by main()'s member fallback, then omitted.
+        "author_has_required_role": (
+            str(required_role_id) in
+            {str(r) for r in (member.get("roles") or [])}
             if raw.get("member") is not None
-            else None
-        ),
+            and required_role_id else None),
+        "author_roles": (
+            None if raw.get("member") is None else []),
         "content": content,
         **content_metadata(raw),
         "embeds": embed_details(raw),
@@ -494,7 +335,21 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None):
         "reply_to_news_webhook": flags["reply_to_news_webhook"],
         "referenced_webhook_id": flags["referenced_webhook_id"],
         "reply_ping": reply_ping,
-    }
+    })
+
+
+def stage_mention_scan(messages):
+    """非トリガーmention_scanは本文+metadata骨格のみ保持。
+    件数・limit・本文・時系列は変更しない。"""
+    for msg in messages:
+        if msg.get("scope") == "mention_scan" and not any(
+                msg.get(k) for k in (
+                    "mentions_bot", "reply_to_bot", "reply_to_note",
+                    "reply_to_webhook", "reply_to_news_webhook")):
+            for k in ("embeds", "attachments",
+                      "referenced_message"):
+                msg.pop(k, None)
+    return messages
 
 
 def main():
@@ -682,7 +537,9 @@ def main():
                                  "scope": entry["scope"]})
         thread = entry.get("thread")
         for raw in raw_list:
-            msg = normalise(raw, bot_id, notes_ref, response_cfg)
+            msg = normalise(
+                raw, bot_id, notes_ref, response_cfg,
+                (config.get("required_role") or {}).get("id"))
             msg["channel_id"] = cid  # trust the plan over the payload
             msg["channel_name"] = entry["name"]
             msg["scope"] = entry["scope"]
@@ -690,10 +547,7 @@ def main():
                 msg["is_thread"] = True
                 msg["parent_id"] = thread["parent_id"]
                 msg["parent_name"] = thread["parent_name"]
-            else:
-                msg["is_thread"] = False
-                msg["parent_id"] = None
-                msg["parent_name"] = None
+            # non-thread: is_thread/parent_* omitted (falsy)
             messages.append(msg)
 
     # All-fail means no reply-scope channel was fetched at all.
@@ -715,8 +569,11 @@ def main():
     member_fallback_count = 0
     if guild_id:
         missing = {
-            m["author_id"] for m in messages if m["author_roles"] is None
-        }
+            m["author_id"] for m in messages
+            if m.get("author_roles") is None
+            and "author_roles" in m}
+        req_id = str((config.get("required_role")
+                      or {}).get("id") or "")
         for user_id in sorted(missing):
             try:
                 roles = fetch_member_roles(token, guild_id, user_id)
@@ -726,11 +583,15 @@ def main():
                 roles = []
             member_fallback_count += 1
             for msg in messages:
-                if msg["author_id"] == user_id and msg["author_roles"] is None:
-                    msg["author_roles"] = roles
+                if msg["author_id"] == user_id and \
+                        msg.get("author_roles") is None and \
+                        "author_roles" in msg:
+                    if req_id and req_id in roles:
+                        msg["author_has_required_role"] = True
+                    del msg["author_roles"]
     for msg in messages:
-        if msg["author_roles"] is None:
-            msg["author_roles"] = []
+        msg.pop("author_roles", None)
+    stage_mention_scan(messages)
 
     # Reply-context fallback: a message whose payload referenced an
     # original but did not embed it gets the original fetched once per
@@ -835,7 +696,6 @@ def main():
         "fetched_at": now.isoformat(),
         "bot_application_id": bot_id,
         "guild_id": guild_id,
-        "guild_roles": guild_roles,
         "guild_emojis": guild_emojis,
         "voice_participants": voice_participants,
         "required_role": required_role,

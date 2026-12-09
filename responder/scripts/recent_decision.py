@@ -13,7 +13,7 @@ import components  # noqa: E402
 import dengon  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+REPO = os.path.abspath(os.environ.get("RESPONDER_REPO") or os.path.join(HERE, "..", ".."))
 SELECT = os.path.join(HERE, "select_target.py")
 
 TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
@@ -62,14 +62,7 @@ def _code_stamp():
 
 
 def dengon_broadcast_due(snapshot, repo=REPO, now=None):
-    """みんな宛て伝言の期限を decision 生成時点で機械判定する。
-
-    返信候補の有無とは独立に recent decision へ載せ、VM hook
-    が期限到来だけで worker を起こせるようにする。対象は
-    snapshot の audience（VC参加者／その日直近のtext参加者）
-    で判定するため、VC参加だけの時も初回が期限になる。
-    判定失敗で decision 生成全体を落とさない。
-    """
+    """みんな宛て伝言の期限を decision 生成時点で機械判定する。"""
     try:
         result = dengon.broadcast_due(
             repo, snapshot=snapshot, now=now)
@@ -122,7 +115,7 @@ def decision_record(snapshot, result, fallback_allowed=True,
 
 
 def write_decision(path, decision):
-    text = json.dumps(decision, ensure_ascii=False, indent=2,
+    text = json.dumps(decision, ensure_ascii=False, separators=(",", ":"),
                       sort_keys=True) + "\n"
     existing = None
     if os.path.exists(path):
@@ -169,7 +162,7 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
     rejected.extend(added)
     tmp = ledger_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(ledger, fh, ensure_ascii=False, indent=2,
+        json.dump(ledger, fh, ensure_ascii=False, separators=(",", ":"),
                   sort_keys=True)
         fh.write("\n")
     os.replace(tmp, ledger_path)
@@ -180,11 +173,7 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
 
 def queue_voice_greetings(snapshot_path, ledger_path, config_path,
                           repo=REPO, now=None):
-    """voice-log参加イベントを既存outboxへ挨拶として積む。
-
-    投稿自体は通常の responder-post が行う。VC挨拶はcap・
-    連続制限の対象外で、後続通常返信の数にも含めない。
-    """
+    """voice-log参加イベントを既存outboxへ挨拶として積む。"""
     try:
         with open(snapshot_path, encoding="utf-8") as fh:
             snapshot = json.load(fh)
@@ -237,7 +226,7 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
             out_dir, f"reply-{event['event_id']}.json")
         try:
             with open(path, "x", encoding="utf-8") as fh:
-                json.dump(item, fh, ensure_ascii=False, indent=2)
+                json.dump(item, fh, ensure_ascii=False, separators=(",", ":"))
                 fh.write("\n")
         except FileExistsError:
             continue
@@ -263,7 +252,7 @@ def _record_greeting(repo, item, event, now):
                   "channel_id": event["channel_id"],
                   "at": now.isoformat()})
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump(usage[-1000:], fh, ensure_ascii=False, indent=1)
+        json.dump(usage[-1000:], fh, ensure_ascii=False, separators=(",", ":"))
         fh.write("\n")
 
 

@@ -1,250 +1,47 @@
 #!/usr/bin/env python3
-"""Choose reply targets (random: up to 3/wake; response: 1 immediate) from a snapshot (Muse worker side).
+"""Choose reply targets from a snapshot (pure; no network/credentials).
+Response/mention: 1 immediate. Random: up to 3/wake. Worker writes
+reply text and queues it via make_outbox.py. Targets/IDs/limits:
+responder/config.json (defaults in DEFAULT_LIMITS).
 
-Pure decision logic, no network, no credentials. The worker agent runs
-this, and if a target is chosen, writes the actual reply text itself
-(in あ〜る's bunshin-like casual tone) and queues it with
-make_outbox.py.
+- Random only in configured target channels (forum threads inherit
+  parent), human authors holding required role; missing role data
+  is fail-closed. Bot/webhook/system posts are never random targets.
+  日記！ replies forward to ざつだん！ with target URL (never in
+  place), count for ledger/caps and destination consecutive limit.
+- Mention-class (ping, reply_to_bot, reply_to_note,
+  reply_to_webhook) is collected from any readable channel/thread,
+  bypasses role/cap/consecutive limits. News/function webhook
+  replies also require a ざつだん！ transfer notice unless
+  content-less (then in-place only, no forward fallback).
+- Ledger replied/failed ids are never re-chosen; a new human reply
+  to a bot post is a new id (chains allowed). Reply context comes
+  from embedded/fetched referenced_message or same-snapshot lookup.
+- Recent: random candidates <3h, ledger-unreplied, up to 3/wake.
+  Periodic: age bands [3,6,12,24,72,168]h, youngest non-empty
+  band only, oldest first. Longterm: stages from
+  [168,720,2160,4320,8760,26280,43800,87600]h, youngest non-empty
+  stage, oldest first; stricter judgement is worker-side.
+- Caps (cap_accounting.py is canonical): recent+post 30/h,
+  periodic+longterm 20/h, combined 50/h, random only. Cooldown
+  is abolished (cooldown_minutes=0; check runs only if >0).
+  random_probability defaults 1.0.
+- Image attachments make empty-text messages candidates; target
+  carries descriptors. Reaction-only is allowed, at most once per
+  message, consumes no cap. Emoji: unicode or guild "name:id".
+- Text channels (per thread for forums): random excluded while
+  trailing bot posts >=2; voice channel unrestricted; mentions
+  exempt. Diary candidates use destination channel state.
+- Two-stage reading: snapshot_scan index is metadata-only, detail
+  returns full text/context for one id; collect_candidates() is
+  shared so index and decision cannot drift. --brief strips all
+  message text (target metadata + referenced id/resolved only).
 
-Rules (fixed spec, decided 2026-12-05; lookback revised 2026-12-05
-23:45 JST):
-  * target channels only (responder/config.json in the repo). The
-    日記！ channel was excluded 2026-12-05 (archive-heavy) but was
-    added back 2026-12-07 03:29 JST (あ〜る) with archive-preserving
-    handling: a reply to a 日記！ message is never posted in place;
-    it is forwarded into ざつだん！ with the target message URL (the
-    config channel entry carries reply_via_forward_channel_id, the
-    decision target is annotated forward_to_channel_id, and
-    post_reply.py posts plain into the forward channel). It counts
-    as a normal reply for ledger dedupe and the random caps, and
-    since 2026-12-08 10:29 JST (あ〜る指摘) it is also subject to
-    the consecutive-reply limit judged on the destination
-    channel: 日記 candidates are excluded while ざつだん！ ends
-    with the limit of consecutive bot posts, and forwarded diary
-    replies count in that trailing run (the 2026-12-07 03:30
-    exemption let るる flood ざつだん！). Only response-module
-    items (mentions, dengon ack, transfers) stay exempt.
-    部室（別ゲー部）
-    (forum, 1541829247629533324) was added the same day; its threads
-    are reply targets exactly like ラウンジ threads.
-  * human messages only: bot authors (including this bot itself) are
-    never candidates
-  * required role (spec change 2026-12-05 23:57 JST, corrected
-    23:58 JST): if the config carries required_role with an id (the
-    認証持ち role), a RANDOM candidate's author must hold that role
-    id in the message's author_roles (populated by fetch_messages.py
-    from the Discord member data). A message with no author_roles
-    data is treated as not holding the role (fail-closed).
-    MENTIONS are the exception (あ〜る correction 23:58): a mention
-    from any human (non-bot) author is a confirmed trigger regardless
-    of roles, so mention messages bypass the role filter entirely.
-  * mention scan (spec change 2026-12-06 01:51 JST): mentions are
-    answered in ANY channel the bot can read, not just the targets.
-    fetch_messages.py tags messages "scope": "reply" for the target
-    channels and "scope": "mention_scan" for every other readable
-    guild channel. MENTION candidates are therefore collected from
-    the whole snapshot (any scope, any channel present in it), while
-    RANDOM candidates still come only from the reply targets
-    (scope "reply", or -- for snapshots taken before scopes existed --
-    a target channel id) and still require the role above. A target
-    recorded in the ledger's failed_message_ids (permanent post
-    failure, see post_reply.py) is excluded like an already-replied
-    one, so a channel the bot cannot post to is never retried.
-  * threads (spec change 2026-12-06 03:12 JST): fetch_messages.py
-    also fetches thread messages (active threads guild-wide, plus
-    archived public threads). A thread message carries is_thread
-    and parent_id/parent_name. MENTION candidates include thread
-    messages from any thread (the reply is posted into the thread
-    itself, whose id is the message's channel_id). RANDOM
-    candidates include thread messages only when the thread's
-    parent is a reply target (scope "reply" -- e.g. threads under
-    the forum target ラウンジ, added as the 6th reply target on
-    2026-12-06); the required-role filter applies to them as usual.
-  * a message id already in the ledger is never chosen again
-    (duplicate prevention). A human message that *replies to* one of
-    the bot's posts is a new message id, so it stays eligible (chains
-    are allowed)
-  * recent / periodic split (1.3 series, spec 2026-12-06 09:13
-    JST; extraction redesigned 2026-12-07 21:54 JST, あ〜る):
-    response-module triggers are first. Next, the recent
-    component pools every random candidate in the eight
-    configured channels (1.31) whose age is under
-    limits.recent_window_hours (default 3h) and that the ledger
-    (1.3) does not mark replied/failed. The old 1h-vs-3h
-    truly-new diff against a saved metadata log is ABOLISHED:
-    the ledger alone decides who was already answered, so an
-    unchosen or judgment-rejected candidate stays in the recent
-    pool until it ages past the window, then resurfaces through
-    the periodic bands. One decision picks
-    up to 3 targets (wake aggregation, cap-room bounded),
-    uniformly at random
-    from the pool. If the pool is empty, or the recent cap is
-    full, selection falls back to the periodic component.
-  * periodic age bands (corrected spec 2026-12-07 02:16 JST,
-    あ〜る; first edge moved 4h -> 3h on 2026-12-07 21:54 JST so
-    the bands start exactly where the recent window ends):
-    periodic candidates are grouped by AGE into bands whose
-    edges are limits.periodic_band_edges_hours (default
-    [3, 6, 12, 24, 72, 168] hours). The bands are ages [3,6),
-    [6,12), [12,24), [24,72) and [72,168]. The YOUNGEST band
-    containing at least one candidate is the only periodic pool;
-    selection expands one band older only when every younger
-    band is empty. Within the chosen band the OLDEST candidate
-    is picked first (timestamp, then message id). Candidates
-    younger than the first edge (3h) belong to the recent
-    component, and nothing older than the last edge (168h =
-    7 days) is eligible. The decision's stage_hours reports the
-    chosen band's upper edge. The old stage boundaries also
-    survive as the stage_hours reporting value for mentions /
-    the snapshot index. Periodic selection runs on the same
-    base as recent (VM hook poll 3min -> public workflow fetch
-    + decision -> VM worker wake; 2026-12-07 21:54 JST).
-  * long-term component (長期コンポーネント, 2026-12-07 21:57
-    JST, あ〜る): --selection-mode longterm pools random
-    candidates at least 1 week old in stages
-    limits.longterm_band_edges_hours (default [168, 720, 2160,
-    4320, 8760] = 1週間/1カ月/3カ月/6カ月/1年 stage starts,
-    final stage open-ended); youngest non-empty stage, oldest
-    first within it. Judgment is stricter than the usual 6
-    rejection types: reply only when interesting and especially
-    reference-worthy, with wording that shows deliberate reaction
-    to something old (worker instruction). Same 3-min base as
-    recent/periodic, with no longterm-specific wake interval
-    (frequency suppression abolished 2026-12-08 06:08 JST,
-    あ〜る). Fetch remains
-    latest 100/channel, so old candidates exist only where the
-    snapshot retains them (quiet channels/threads).
-  * hourly caps (recent/periodic split 2026-12-06 09:13 JST;
-    raised 2026-12-07 02:12 JST, あ〜る):
-    recent+post 30/hour, periodic+longterm 20/hour,
-    combined 50/hour (2026-12-08 10:33 JST, あ〜る). Caps apply
-    ONLY to automatic (random) replies, both counting and
-    blocking. A mention/response trigger is answered even when
-    every random cap is full. What counts is defined by the
-    shared accounting module (responder/scripts/cap_accounting.py
-    in the repo, also used by post_reply.py): a random reply
-    delivered normally, exactly once, consumes 1 from its
-    component and the combined total. Legacy random posts without
-    component attribution count as periodic. Mentions, failsafe
-    resends, unposted/failed items consume 0, and if a target was
-    ever posted twice (duplicate-send incident), ALL of its posts
-    consume 0.
-  * cooldown (spec change 2026-12-06 00:14 JST; clock redefined
-    2026-12-06 03:02 JST; ABOLISHED 2026-12-06 04:15 JST): while
-    it existed, the cooldown applied ONLY to automatic (random)
-    replies, measured from the last COUNTED random post. It no
-    longer exists: config limits.cooldown_minutes is 0 and the
-    cooldown check below only runs when that value is > 0, so no
-    interval between random replies can block a decision.
-  * reply context (spec change 2026-12-06 00:15 JST): when the chosen
-    target is itself a reply to another message, the result carries a
-    "context" object with the referenced (original) message's author
-    and content, so the worker agent writing the reply text can read
-    the original message, not just the reply that mentioned the bot.
-    The context comes from the snapshot message's embedded
-    "referenced_message" (populated by fetch_messages.py from the
-    Discord payload, with a single-message fetch fallback), or from
-    another message in the same snapshot with that id. Target
-    selection itself is unchanged.
-  * ping-less replies to the bot (spec change 2026-12-06 03:27
-    JST): a reply addressed to one of the bot's own posts counts
-    as a mention even when it carries no mention ping (Discord
-    omits the ping when the sender's "mention on reply" setting is
-    off). fetch_messages.py flags such messages "reply_to_bot",
-    and replies to the bunshin's webhook notes in
-    分身ちゃんのノート as "reply_to_note" (matched narrowly by
-    that channel + the notes webhook_id in config, so replies to
-    other webhook posts -- news pipeline posts etc. -- never
-    qualify). Both are mention-class in every respect (confirmed
-    trigger, role-filter bypass, cap/cooldown exempt, collected
-    from any scope), exactly like pinged mentions. The decision's
-    reason stays "mention"; the output adds "mention_kind"
-    ("mention" | "reply_to_bot" | "reply_to_note" |
-    "reply_to_webhook") and flags on the target, so the breakdown
-    stays traceable. Replies to Muse news/function webhook posts
-    (note excluded) are response-module triggers too and carry
-    transfer_required=true so the cron also queues a notice with
-    message URLs to ざつだん！; that notice is outside the hourly
-    cap and consecutive-reply limit. Exception (あ〜る 2026-12-06
-    12:22 JST): a content-less webhook reply (no text and no
-    attachment/embed/sticker/poll/component) is answered in place
-    only -- transfer_required=false and
-    suppress_forward_fallback=true, so the poster also skips its
-    ざつだん！ forward fallback if the in-place post is refused.
-    When a snapshot predates the flags, the kind is derived from
-    the embedded referenced_message, or from the referenced
-    message found in the same snapshot; a reference that resolves
-    neither way (original deleted) cannot be detected -- the same
-    limitation as the reply context above.
-  * image posts (spec change 2026-12-06 23:49 JST, あ〜る):
-    fetch_messages.py records each message's "attachments"
-    (url / content_type / filename). A message carrying an image
-    attachment is a candidate even with empty text (random pool
-    included; other text-less payloads stay excluded there), and
-    the chosen target carries its image descriptors in full and
-    in --brief output. The judge phase downloads the image and
-    actually views it, then chooses the response shape: a text
-    reply, a reaction only, or both. A reaction is queued as an
-    outbox kind="reaction" item (see make_outbox.py /
-    post_reply.py): at most one per message, deduped by the
-    ledger's reacted_message_ids, and it consumes NOTHING from
-    the recent/periodic/combined reply caps (it posts no message
-    and is not a reply; cap_accounting counts kind="reply" only).
-    The emoji is the judge's choice: a unicode emoji, or a guild
-    custom emoji ("name:id") from the snapshot's guild_emojis.
-  * otherwise: with probability random_probability, pick one candidate
-    uniformly at random from the recent pool (the periodic pool is
-    NOT random: it is the youngest non-empty age band above, oldest
-    first within the band); with the remaining
-    probability, reply to nothing (0 replies is a normal outcome).
-    random_probability is 1.0 since 2026-12-06 00:06 JST (あ〜る:
-    no extra randomness; the cooldown and hourly cap control the
-    frequency), so an eligible candidate always gets a reply and the
-    gate only silences when explicitly overridden below 1.0
-
-  * consecutive-reply limit (spec change 2026-12-06 06:31 JST,
-    あ〜る; this supersedes the earlier "record as a candidate
-    only" decision): in a TEXT channel (threads under the forum
-    target ラウンジ count as text, judged per thread), random
-    candidates are excluded while the channel's latest messages
-    end with two or more consecutive posts by this bot, so a
-    random reply never becomes a third consecutive bot post.
-    Exclusion happens during candidate collection, before the
-    periodic age bands, so selection naturally falls back to another
-    text channel or to the voice channel. The VOICE channel
-    (りびんぐ＆寝室 VC text chat) has no consecutive limit and
-    is the unrestricted fallback. A human message after the bot
-    posts resets the trailing count. MENTIONS are exempt, exactly
-    like the role filter and hourly cap.
-
-  * two-stage reading (spec change 2026-12-06 04:24 JST, あ〜る):
-    the worker agent no longer reads a whole snapshot (about 2,700
-    messages with full text -- the bulk of the judge phase's token
-    cost). snapshot_scan.py (same directory) provides an index
-    mode (metadata-only candidate index, NO message text) and a
-    detail mode (full text + context pack for ONE message id,
-    recorded in a read ledger so nothing is ever read twice).
-    Candidate collection lives in collect_candidates() below and
-    is shared by decide() and snapshot_scan.py, so the index can
-    never drift from the decision rules. This script's --brief
-    flag fits the same flow: the decision JSON keeps only the
-    target's metadata (no content, no context text), and the
-    agent fetches the full text via the detail mode.
-
-Usage:
-  select_target.py --snapshot SNAP.json --ledger LEDGER.json \
-      [--config CONFIG.json] [--now ISO] [--seed N] \
-      [--random-probability P] [--brief]
-Prints one JSON object: {"decision": "reply"|"none", "reason": ...,
-                         "mention_kind": "mention"|"reply_to_bot"|
-                             "reply_to_note"|null,
-                         "stage_hours": <stage used>|null,
-                         "target": {...}|null,
-                         "context": {"referenced_message": {...}}|null}
-With --brief, "target" is metadata only (no "content") and
-"context" is reduced to {"referenced_message_id": ...,
-"resolved": bool} -- no message text anywhere in the output.
-"""
+Usage: select_target.py --snapshot S --ledger L [--config C]
+  [--now ISO] [--seed N] [--random-probability P] [--brief]
+  [--selection-mode recent|periodic|longterm]
+Prints JSON {decision, reason, mention_kind, stage_hours, target,
+context}; target/context may be null."""
 
 import argparse
 import importlib.util
@@ -257,17 +54,7 @@ from datetime import datetime, timedelta, timezone
 
 
 def _load_cap_accounting():
-    """Load the shared cap-accounting module from the repo checkout.
-
-    The module (responder/scripts/cap_accounting.py) is the single
-    source of truth for cap/cooldown accounting and is also imported
-    by post_reply.py on the Actions side. This script runs only on
-    the Muse VM, where the repo lives at ~/workspace/vrc-news-
-    discord (override with the RESPONDER_REPO environment variable).
-    Failing to load it is a hard error: silently falling back to a
-    local copy of the rules is exactly the divergence this module
-    exists to prevent.
-    """
+    """Load the shared cap-accounting module from the repo checkout."""
     sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "cap_accounting.py")
     if os.path.exists(sibling):
@@ -289,14 +76,7 @@ cap_accounting = _load_cap_accounting()
 
 
 def _load_components():
-    """Load the shared mechanical component layer.
-
-    components.py is the code-side boundary for MODULES.md's
-    component design (practical JSON/Python API, 2026-12-07).  It
-    sits beside this script in every checkout (private, public
-    shell, and the VM judge-side copy); failing to load it is a hard
-    error rather than a silent fallback to duplicated rules.
-    """
+    """Load the shared mechanical component layer."""
     sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "components.py")
     if os.path.exists(sibling):
@@ -421,12 +201,7 @@ DENGON_PATTERN = re.compile(
 
 
 def dengon_flags(msg):
-    """Mechanical dengon flag ids hit by a message (content only).
-
-    Returns the flag classification list recorded on the decision
-    target; empty means the message is not a dengon candidate and
-    never reaches an LLM judgement for dengon purposes.
-    """
+    """Mechanical dengon flag ids hit by a message (content only)."""
     content = (msg.get("content") if isinstance(msg, dict)
                else msg) or ""
     return [flag for flag, pat in DENGON_FLAGS.items()
@@ -478,16 +253,7 @@ IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp",
 
 
 def image_attachments(msg):
-    """Image attachments of a message (spec 2026-12-06 23:49 JST).
-
-    fetch_messages.py records an "attachments" list (url /
-    content_type / filename) per message. An attachment counts as
-    an image when Discord reports an image/* content_type, or --
-    for snapshots/payloads without one -- when the filename ends
-    in a known image extension. Returns the matching descriptors
-    (possibly empty); the judge phase downloads the first image
-    and actually looks at it before reacting.
-    """
+    """Image attachments of a message."""
     msg = msg if isinstance(msg, dict) else {}
     out = []
     for att in msg.get("attachments") or []:
@@ -512,14 +278,7 @@ def is_content_less(msg):
 
 
 def build_context(snapshot_by_id, msg):
-    """Return the reply context for a target message, or None.
-
-    If the target is a reply to another message, the worker agent needs
-    the original message as context. Prefer the embedded
-    referenced_message (fetch side); fall back to a message with the
-    referenced id in the same snapshot. An unresolved reference is
-    reported as such instead of being silently dropped.
-    """
+    """Return the reply context for a target message, or None."""
     ref = msg.get("referenced_message")
     if isinstance(ref, dict) and (
             (ref.get("content") or "").strip()
@@ -567,12 +326,11 @@ def with_context(snapshot_by_id, msg):
 
 
 def _refers_to_note(ref, notes_channel_id, notes_webhook_id):
-    """True if a referenced-message dict is one of the bunshin's
-    webhook notes (that channel AND that webhook; deliberately
-    narrow, see the docstring's 2026-12-06 03:27 bullet). Works
-    both for an embedded referenced_message and for a full message
-    found in the snapshot -- both carry channel_id + webhook_id.
-    """
+    """True if a referenced-message dict is one of the bunshin's webhook
+    notes (that channel AND that webhook; deliberately narrow, see the
+    docstring's 2026-12-06 03:27 bullet). Works both for an embedded
+    referenced_message and for a full message found in the snapshot --
+    both carry channel_id + webhook_id."""
     return bool(
         notes_channel_id and notes_webhook_id
         and isinstance(ref, dict)
@@ -583,14 +341,7 @@ def _refers_to_note(ref, notes_channel_id, notes_webhook_id):
 
 
 def _is_news_webhook_reply(msg, ref, news_webhook_channel_ids):
-    """True for a reply to a Muse news/function webhook post.
-
-    Note replies are handled separately and never transfer. The
-    management channel id is recorded in config
-    news_webhook_channel_ids and classified by channel id, like
-    the other news/function channels. Other guild webhooks are
-    not response triggers.
-    """
+    """True for a reply to a Muse news/function webhook post."""
     if msg.get("reply_to_note"):
         return False
     if msg.get("reply_to_news_webhook"):
@@ -691,16 +442,7 @@ def _has_required_role(msg, required_role_id):
 
 def recent_metadata_entries(snapshot, config, limits, now,
                             ledger=None):
-    """1.31/1.32 + 1.1/1.2/1.3: recent candidate metadata.
-
-    Only the eight configured channels (threads inherit their
-    parent), only the last recent_window_hours (default 3h),
-    only human role-holders, never response-module triggers,
-    and -- since the 2026-12-07 21:54 JST redesign abolished
-    the 1h-vs-3h diff -- only messages the ledger does not mark
-    replied/failed (pass ``ledger``; without one, no ledger
-    filtering is applied). No message text is included.
-    """
+    """1.31/1.32 + 1.1/1.2/1.3: recent candidate metadata."""
     target_channels = {str(c["id"]) for c in config.get("channels", [])}
     snapshot_by_id = {
         str(m.get("id")): m for m in snapshot.get("messages", [])
@@ -906,16 +648,7 @@ def _stage_of(ts, stages, now):
 
 
 def periodic_band_edges(limits):
-    """Age-band edges (hours) for periodic selection.
-
-    Corrected spec 2026-12-07 02:16 JST (あ〜る), first edge
-    4h -> 3h on 2026-12-07 21:54 JST: the abolished staged
-    lookback's steps [3, 6, 12, 24, 72, 168] re-read by age.
-    responder/config.json may override the list via
-    limits.periodic_band_edges_hours; when the list is absent the
-    edges are derived from limits.periodic_min_age_hours (the
-    first edge) plus the stage boundaries above it.
-    """
+    """Age-band edges (hours) for periodic selection."""
     edges = limits.get("periodic_band_edges_hours")
     if not edges:
         min_age = limits.get("periodic_min_age_hours", 3)
@@ -952,13 +685,7 @@ def longterm_band_pool(candidates, edges, now):
 
 
 def annotate_forward_target(target, config):
-    """Mark a chosen target whose home channel replies via forward.
-
-    日記！ (config reply_via_forward_channel_id) replies are posted
-    into ざつだん！ instead of in place (あ〜る 2026-12-07 03:29
-    JST). The annotation travels decision -> judge worker ->
-    make_outbox.py --forward-to-channel-id -> post_reply.py.
-    """
+    """Mark a chosen target whose home channel replies via forward."""
     home_id = _home_channel_id(target)
     for channel in config.get("channels", []):
         if str(channel.get("id")) == home_id:
@@ -980,13 +707,7 @@ def _recent_random_posts(ledger, count=20):
 
 
 def component_interval_blocked(ledger, component, limits, now):
-    """True while the component's minimum posting interval runs.
-
-    Pacing guard (2026-12-08 10:29 JST): periodic/longterm share
-    the 3-minute base, so without a per-component interval the
-    longterm head posted every wake. Only delivered random posts
-    of the same component start the clock.
-    """
+    """True while the component's minimum posting interval runs."""
     try:
         minutes = float(
             limits.get(f"{component}_min_interval_minutes", 0) or 0)
@@ -1006,16 +727,7 @@ def component_interval_blocked(ledger, component, limits, now):
 
 
 def diversify_queue(queue, ledger, snapshot_by_id):
-    """Reorder a periodic/longterm queue against channel/author bias.
-
-    Oldest-first alone marched through the oldest cluster (日記！
-    entries from 2026-11-11 headed the whole longterm queue), so
-    every pick quoted the diary. Candidates whose home channel /
-    author already dominate the latest random posts are pushed
-    back; oldest-first still decides within equal bias. As other
-    channels get picked their counts rise and the diary returns,
-    so nothing starves permanently.
-    """
+    """Reorder a periodic/longterm queue against channel/author bias."""
     if len(queue) < 2:
         return queue
     chan_counts = {}
@@ -1366,15 +1078,7 @@ BRIEF_TARGET_KEYS = (
 
 
 def brief_result(result):
-    """Strip every message text from a decide() result.
-
-    Used with --brief in the two-stage reading flow (spec
-    2026-12-06 04:24): the agent learns WHICH message was chosen
-    (metadata only) and then reads its full text via
-    snapshot_scan.py's detail mode. The targets/contexts lists
-    (simultaneous-reply expansion room) are stripped the same
-    way, element by element.
-    """
+    """Strip every message text from a decide() result."""
     out = dict(result)
 
     def brief_target(target):

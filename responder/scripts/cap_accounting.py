@@ -1,71 +1,21 @@
 #!/usr/bin/env python3
-"""Shared cap accounting for the Discord AI responder.
+"""Shared hourly-cap accounting (canonical; post_reply + select_target).
 
-Single source of truth for "what counts against the hourly cap",
-used by BOTH layers:
-  * responder/scripts/post_reply.py (Actions side, posting guard)
-  * select_target.py (Muse worker side, candidate selection; it loads
-    this file from the repo checkout)
+Caps apply only to random replies, counting and blocking alike:
+recent+post 30/h, periodic+longterm 20/h, combined 50/h
+(config limits.*_max_posts_per_hour). Attribution is ledger
+post "component"; legacy unattributed random posts are periodic.
+Mentions, response, transfers, reactions, pin/VC-greeting exempt
+posts, failsafe resends, unposted and failed items consume 0 and
+are never cap-blocked. Cooldown is abolished (cooldown_minutes=0;
+checks run only when >0).
 
-Rules (spec changes 2026-12-06 03:00 and 03:02 JST, あ〜る;
-recent/periodic split 2026-12-06 09:13 JST):
-  * The hourly caps apply ONLY to random (automatic) replies --
-    both what is counted and what is blocked. Recent replies are
-    capped as groups (2026-12-08 10:33 JST, あ〜る):
-    recent+post 30/hour, periodic+longterm 20/hour, combined
-    safety cap 50/hour;
-    config limits.recent_max_posts_per_hour /
-    periodic_max_posts_per_hour / combined_max_posts_per_hour).
-    Attribution is the ledger post's "component" field ("recent" or
-    "periodic"); legacy random posts without attribution count as
-    periodic and toward the combined total. Mention replies and
-    failsafe resends are never counted and never blocked by the
-    caps. The cooldown was
-    ABOLISHED on 2026-12-06 04:15 JST (あ〜る): config
-    limits.cooldown_minutes is 0, and both layers only run their
-    cooldown check when cooldown_minutes > 0, so no cooldown is in
-    force. (While it existed it applied only to random replies and
-    its clock was the last COUNTED random post.)
-  * A post consumes exactly 1 from the cap only if it is a random
-    reply that was delivered normally, exactly once. Counting is
-    based strictly on the ledger's "posts" list:
-      - unposted items (still in the outbox, or attempts recorded in
-        outbox_attempts.json) are not in "posts", so they consume 0;
-      - failed posts live in the separate "failed_posts" list and
-        are never counted, so they consume 0;
-      - posts flagged "resend": true (a failsafe resend delivering
-        an already-queued reply) consume 0.
-  * Duplicate incidents (あ〜る, 2026-12-06 03:02 JST: "not even 1
-    count"): if the ledger's "posts" contains two or more records
-    for the same target_message_id, that target was posted more
-    than once (a duplicate-send incident). ALL of its posts are
-    excluded from the count -- the target consumes 0, including the
-    one legitimate delivery it should have consumed. The incident
-    is recorded in the ledger's "duplicate_incidents" list (the
-    writer side, post_reply.py, persists what new_incidents()
-    returns here; this module itself is pure and writes nothing).
-  * Posts with no "reason" recorded are treated as non-mention
-    (random-side), matching the long-standing cooldown convention.
-    Random posts with no "component" recorded are periodic-side.
-  * Transfer notices (kind="transfer", response module) are not
-    replies: they never consume the cap and never make their human
-    target a duplicate incident merely by coexisting with its reply.
-  * Reactions (kind="reaction", spec 2026-12-06 23:49 JST, あ〜る)
-    are not replies either: a reaction-only response to an image
-    post consumes NOTHING from the recent / periodic / combined
-    caps (recent+post 30 / periodic+longterm 20 /
-    combined 50 per hour).
-    Rationale: a reaction posts no message into the channel
-    (no noise, no consecutive-post run, nothing for the crew to
-    scroll past), so the flood the caps exist to prevent cannot
-    happen; counting it would only suppress the lightweight
-    acknowledgements あ〜る asked for. Mechanically this falls out
-    of the kind filter: counted_random_posts() and
-    duplicate_targets() only ever look at kind="reply" records,
-    and post_reply.py records reactions with kind="reaction".
-    A text reply queued alongside a reaction is counted as usual
-    (as a reply), exactly once.
-"""
+A post consumes 1 only if a random reply delivered normally
+exactly once, judged from ledger "posts" (kind="reply" only).
+If a target has >=2 reply records (duplicate incident), ALL its
+posts consume 0; new_incidents() shapes records for the writer
+to persist in duplicate_incidents (this module writes nothing).
+Missing "reason" is treated as random-side."""
 
 from datetime import datetime, timedelta
 
@@ -172,12 +122,7 @@ def counted_random_posts(ledger):
 
 
 def post_component(post):
-    """Cap attribution for a counted random post.
-
-    Explicit "recent"/"longterm" attributions are their own side;
-    every other random post, including legacy ledger entries
-    written before the split, is periodic-side.
-    """
+    """Cap attribution for a counted random post."""
     component = post.get("component")
     return component if component in ("recent", "longterm", "post") \
         else "periodic"

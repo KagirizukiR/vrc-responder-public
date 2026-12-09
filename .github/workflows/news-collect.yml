@@ -43,21 +43,53 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: code
+          sparse-checkout: |
+            news/scripts
 
       - name: Checkout private data repo
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
-          fetch-depth: 0
+          fetch-depth: 1
+          sparse-checkout: |
+            news-collector
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
 
+      # Insurance gate: schedule runs at the same nominal time
+      # as the hook push; if the hook already collected within
+      # the hour, skip the duplicate collect/commit entirely.
+      - name: Insurance gate (skip duplicate schedule run)
+        id: gate
+        if: github.event_name == 'schedule'
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          skip = "false"
+          try:
+              with open("data/news-collector/latest.json") as fh:
+                  gen = json.load(fh).get("generated_at") or ""
+              ts = datetime.fromisoformat(
+                  gen.replace("Z", "+00:00"))
+              age = (datetime.now(timezone.utc)
+                     - ts).total_seconds()
+              skip = "true" if age < 3600 else "false"
+              print("latest collect age secs:", age)
+          except Exception as exc:
+              print("gate check failed, running:", exc)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write("skip=%s\n" % skip)
+          PY
+
       - name: Test collector parsers and filters
+        if: steps.gate.outputs.skip != 'true'
         working-directory: code/news/scripts
         run: python3 -m unittest -v test_collect_news.py
 
       - name: Collect and mechanically filter candidates
+        if: steps.gate.outputs.skip != 'true'
         run: |
           python3 code/news/scripts/collect_news.py \
             --config code/news/scripts/sources.json \
@@ -65,6 +97,7 @@ jobs:
             --trigger "${{ github.event_name }}"
 
       - name: Commit snapshot to the private repo
+        if: steps.gate.outputs.skip != 'true'
         working-directory: data
         run: |
           git config user.name "github-actions[bot]"

@@ -20,7 +20,8 @@ name: 直近・定期返信（公開側）
 # Each run:
 #   1. checks out this repo (code) and the PRIVATE data repo
 #      (KagirizukiR/vrc-news-discord) side by side,
-#   2. copies the responder scripts into the private checkout,
+#   2. runs this repo's scripts against the private checkout
+#      (RESPONDER_REPO=data; no script copy into data),
 #   3. fetches a fresh snapshot with the bot token and computes the
 #      recent + periodic decisions (set operations only, no LLM),
 #   4. commits snapshot / recent+periodic+longterm decision.json back to the
@@ -44,8 +45,12 @@ on:
       - "fetch-requests/**"
   # Insurance only: schedule firing is best-effort and was thinned to
   # ~1/hour in practice; it covers the case where the VM hook is down.
+  # */15 (was */5): with the VM down no worker wakes anyway, so the
+  # insurance only needs snapshot/ledger freshness; the gate step
+  # below also skips schedule runs whose snapshot is <12 min old
+  # (hook timer healthy), removing duplicate fetch/decision runs.
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -64,33 +69,64 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: code
+          sparse-checkout: |
+            responder/scripts
 
       - name: Checkout private data repo
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
-          fetch-depth: 0
+          # Shallow+sparse: commit-back/rebase/prune verified
+          # against a shallow sparse clone (plain fetch deepens
+          # to the shallow boundary; 48-snapshot prune intact).
+          fetch-depth: 1
+          sparse-checkout: |
+            responder
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
 
-      - name: Install responder scripts into the private checkout
-        run: cp code/responder/scripts/*.py data/responder/scripts/
+      - name: Insurance gate (skip duplicate schedule run)
+        id: gate
+        if: github.event_name == 'schedule'
+        run: |
+          python3 - <<'PY'
+          import glob, os, re
+          from datetime import datetime, timezone
+          snaps = sorted(glob.glob(
+              "data/responder/inbox/snapshot-*.json"))
+          skip = "false"
+          if snaps:
+              m = re.search(r"(\d{8}-\d{6})", snaps[-1])
+              if m:
+                  ts = datetime.strptime(
+                      m.group(1), "%Y%m%d-%H%M%S").replace(
+                      tzinfo=timezone.utc)
+                  age = (datetime.now(timezone.utc)
+                         - ts).total_seconds()
+                  skip = "true" if age < 720 else "false"
+                  print("latest snapshot age secs:", age)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write("skip=%s\n" % skip)
+          PY
 
       - name: Fetch recent messages with the bot token
+        if: steps.gate.outputs.skip != 'true'
         working-directory: data
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: python3 responder/scripts/fetch_messages.py
+        run: RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/fetch_messages.py
 
       - name: Compute recent + periodic decisions (set operations only)
+        if: steps.gate.outputs.skip != 'true'
         working-directory: data
         run: |
           SNAPSHOT=$(ls responder/inbox/snapshot-*.json | tail -n 1)
           echo "snapshot: $SNAPSHOT"
-          python3 responder/scripts/recent_decision.py --snapshot "$SNAPSHOT"
+          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/recent_decision.py --snapshot "$SNAPSHOT"
 
       - name: Commit results to the private repo
+        if: steps.gate.outputs.skip != 'true'
         working-directory: data
         run: |
           git config user.name "github-actions[bot]"
@@ -99,7 +135,6 @@ jobs:
           # tree (about 2.4h at the 3-minute cadence). Older bodies
           # remain in git history; this only bounds clone size.
           ls responder/inbox/snapshot-*.json 2>/dev/null | sort | head -n -48 | xargs -r rm -f
-          git checkout -- responder/scripts
           mkdir -p responder/inbox responder/recent responder/periodic responder/longterm
           touch responder/recent/decision.json responder/periodic/decision.json responder/longterm/decision.json
           git add responder/inbox responder/recent/decision.json responder/periodic/decision.json responder/longterm/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon

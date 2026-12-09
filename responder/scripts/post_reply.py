@@ -15,10 +15,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import cap_accounting  # noqa: E402  (shared with select_target.py)
 import third_structure  # noqa: E402
-CONFIG_PATH = os.path.join(HERE, "..", "config.json")
-DEFAULT_LEDGER = os.path.join(HERE, "..", "state", "ledger.json")
-DEFAULT_ARCHIVE_DIR = os.path.join(HERE, "..", "posted")
-DEFAULT_FAILED_DIR = os.path.join(HERE, "..", "failed")
+DATA = os.path.join(os.environ.get("RESPONDER_REPO") or os.path.join(HERE, "..", ".."), "responder")
+CONFIG_PATH = os.path.join(DATA, "config.json")
+DEFAULT_LEDGER = os.path.join(DATA, "state", "ledger.json")
+DEFAULT_ARCHIVE_DIR = os.path.join(DATA, "posted")
+DEFAULT_FAILED_DIR = os.path.join(DATA, "failed")
 PERMANENT_HTTP_CODES = (401, 403, 404)
 
 
@@ -34,9 +35,15 @@ def load_json(path, default):
 
 
 def save_json(path, data):
+    if isinstance(data, dict) and "posts" in data:  # ledger prune
+        # Dedupe id lists are kept whole; only audit history is capped.
+        data["posts"] = data["posts"][-2000:]
+        for k in ("failed_posts", "duplicate_incidents"):
+            if isinstance(data.get(k), list):
+                data[k] = data[k][-100:]
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2, sort_keys=True)
+        json.dump(data, fh, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         fh.write("\n")
 
 
@@ -91,11 +98,11 @@ def send_reply(token, channel_id, target_id, content,
 
 
 def add_reaction(token, channel_id, message_id, emoji):
-    """Add one emoji reaction with the bot token (spec 2026-12-06
-    23:49 JST). PUT /channels/{id}/messages/{id}/reactions/{emoji}/
-    @me; the emoji segment is URL-encoded, using Discord's
-    "name:id" form for guild custom emojis and the raw character
-    for unicode emojis. Returns nothing (Discord answers 204)."""
+    """Add one emoji reaction with the bot token. PUT
+    /channels/{id}/messages/{id}/reactions/{emoji}/ @me; the emoji segment
+    is URL-encoded, using Discord's "name:id" form for guild custom emojis
+    and the raw character for unicode emojis. Returns nothing (Discord
+    answers 204)."""
     segment = urllib.parse.quote(str(emoji), safe="")
     url = (f"{API_BASE}/channels/{channel_id}/messages/"
            f"{message_id}/reactions/{segment}/@me")
@@ -113,14 +120,7 @@ def add_reaction(token, channel_id, message_id, emoji):
 
 
 def http_error_detail(exc):
-    """Discord error body as a short, secret-free string.
-
-    HTTP 400 alone does not say why a post was rejected (26 empty-
-    content webhook-reply answers stalled on 2026-12-06 with only
-    the status recorded). Discord's JSON body carries a numeric
-    "code" and a human "message" (plus nested "errors" for form
-    validation); keep those, truncated, for attempts/ledger/stderr.
-    """
+    """Discord error body as a short, secret-free string."""
     detail = f"HTTP {exc.code}"
     try:
         raw = exc.read()
@@ -185,12 +185,7 @@ def dedupe_key(item):
 
 
 def retire_file(ledger, failed_ids, attempts, path, item, now, error):
-    """Retire an outbox file like a permanent failure.
-
-    Reply failures go to failed_message_ids (candidate exclusion);
-    transfer failures go to transfer_failed_ids so they never block
-    the human message's own reply. Attempts are keyed by dedupe_key.
-    """
+    """Retire an outbox file like a permanent failure."""
     target = str(item.get("target_message_id", ""))
     kind = item_kind(item)
     key = dedupe_key(item)

@@ -30,13 +30,7 @@ def _message_id(message):
 
 
 def metadata_projection(message, keys=None):
-    """1.1 metadata extraction: return metadata, never message text.
-
-    ``content`` and any embedded referenced-message body are removed
-    even if a caller asks for them in ``keys``.  Attachment
-    descriptors are metadata and are retained so the judge can call
-    the attachment-analysis component later.
-    """
+    """1.1 metadata extraction: return metadata, never message text."""
     msg = message if isinstance(message, dict) else {}
     forbidden = {"content", "referenced_message"}
     if keys is None:
@@ -51,16 +45,7 @@ def metadata_projection(message, keys=None):
 
 
 def is_human_message(message, bot_application_id=""):
-    """1.21 human extraction.
-
-    Bot posts, webhook posts, and the bunshin's own posts are never
-    candidates.  A human reply *to* a webhook remains eligible and is
-    classified by the response component.  Discord system messages
-    (for example type 6, a pin notification authored by the human who
-    pinned a bot post) are not human speech and must not become
-    response triggers; only default (0) and reply (19) messages do.
-    Older snapshots without message_type remain eligible.
-    """
+    """1.21 human extraction."""
     msg = message if isinstance(message, dict) else {}
     if msg.get("author_bot") or msg.get("webhook_id"):
         return False
@@ -125,8 +110,12 @@ def has_required_role(message, required_role_id):
     if not required_role_id:
         return True
     msg = message if isinstance(message, dict) else {}
-    author_roles = {str(role) for role in (msg.get("author_roles") or [])}
-    return str(required_role_id) in author_roles
+    if isinstance(msg.get("author_has_required_role"), bool):
+        return msg["author_has_required_role"]
+    roles = msg.get("author_roles")  # old snapshot: list (or bool)
+    if isinstance(roles, bool):
+        return roles
+    return str(required_role_id) in {str(r) for r in roles or []}
 
 
 def role_extract(messages, required_role_id, exempt_ids=None):
@@ -167,17 +156,7 @@ def ledger_filter(messages, ledger, excluded_ids=None):
 
 
 def recent_pool(candidates, window_hours, now):
-    """Recent-component pool (redesign 2026-12-07 21:54 JST).
-
-    The 1h-vs-3h truly-new diff is abolished: the ledger alone
-    decides who is already replied to (ledger_filter runs before
-    this), and every remaining random candidate younger than
-    ``window_hours`` (default 3h, matching the periodic bands'
-    first edge) is in the recent pool. ``candidates`` is an
-    iterable of ``(timestamp, message)`` pairs; returns the
-    messages, oldest first. A candidate exactly ``window_hours``
-    old belongs to the periodic side, not here.
-    """
+    """Recent-component pool."""
     try:
         window = float(window_hours)
     except (TypeError, ValueError):
@@ -193,13 +172,7 @@ def recent_pool(candidates, window_hours, now):
 
 
 def _band_pool(candidates, edges, now, closed_end):
-    """Youngest non-empty age band/stage, oldest-first within it.
-
-    Bands are [edges[i], edges[i+1]); the final band is open-ended
-    unless closed_end (periodic: age >= edges[-1] is longterm's).
-    Returns (band_edge, queue) or None; periodic reports the upper
-    edge, longterm the stage start.
-    """
+    """Youngest non-empty age band/stage, oldest-first within it."""
     edges = [float(edge) for edge in (edges or [])]
     if len(edges) < (2 if closed_end else 1):
         return None
@@ -313,12 +286,7 @@ def random_gate(rng, probability):
 
 
 def random_gate_choice(rng, pool, probability):
-    """2. random component: gate, then uniform choice if it passes.
-
-    The RNG consumption order (gate first, choice second) is part of
-    the compatibility contract with the pre-component implementation.
-    Returns ``(passed, chosen_or_None)``.
-    """
+    """2. random component: gate, then uniform choice if it passes."""
     if not random_gate(rng, probability):
         return False, None
     if not pool:
@@ -332,15 +300,7 @@ def seeded_random(seed=None):
 
 
 def random_gate_choices(rng, pool, probability, count=1):
-    """2. random component, multi-target form.
-
-    Gate first (one ``rng.random()``), then up to ``count``
-    distinct uniform choices without replacement. ``count`` is
-    the configurable simultaneous-reply count
-    (limits.recent_max_simultaneous_replies, default 1); with
-    count=1 this consumes the RNG exactly like
-    random_gate_choice. Returns ``(passed, [chosen, ...])``.
-    """
+    """2. random component, multi-target form."""
     if not random_gate(rng, probability):
         return False, []
     pool = list(pool or [])

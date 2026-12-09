@@ -150,13 +150,7 @@ def _relative_delta(text):
 
 
 def _parse_time_expr(text, now, base_date=None):
-    """Parse one Japanese time expression without guessing.
-
-    Returns moment plus provenance flags, or an ambiguity reason.
-    Bare 1-12時 is ambiguous unless a daypart/date context makes
-    the meridiem explicit; callers may still resolve an end time
-    from an unambiguous start (21時から1時まで).
-    """
+    """Parse one Japanese time expression without guessing."""
     raw = _clean(text, "reminder_time", 200, required=False)
     if not raw:
         return {"ok": False, "reason": "missing"}
@@ -395,13 +389,7 @@ def _format_window(start, end):
 
 
 def crew_aliases(repo):
-    """slug -> set of exact names from permanent crew profiles.
-
-    Aliases are the filename slug, the profile heading name
-    (「# 恒久：<slug>（<呼び名>）」) and any 「呼び名は「X」」
-    declaration.  Exact match only; no fuzzy matching, so an
-    ambiguous addressee is never guessed.
-    """
+    """slug -> set of exact names from permanent crew profiles."""
     permanent = os.path.join(repo, "responder", "permanent")
     out = {}
     if not os.path.isdir(permanent):
@@ -430,12 +418,7 @@ def crew_aliases(repo):
 
 
 def resolve_recipient(repo, name):
-    """Resolve an addressee name to a crew slug by exact match.
-
-    Returns {"matched": slug or None, "ambiguous": bool,
-    "candidates": [slug, ...]}.  Multiple exact matches are
-    ambiguous and must not be force-delivered.
-    """
+    """Resolve an addressee name to a crew slug by exact match."""
     name = _clean(name, "recipient", 100)
     hits = [slug for slug, aliases in crew_aliases(repo).items()
             if any(name.lower() == alias.lower()
@@ -547,12 +530,7 @@ def record(repo, recipient, sender, content, recipient_id="",
            reminder_start="", reminder_end="",
            reminder_window="", vc_reminder=False,
            now=None):
-    """Save a relay into the knowledge 伝言 component.
-
-    Idempotent for the same source message (or the same
-    sender + addressee + content when no source ID is given),
-    so a re-woken worker never stores the same relay twice.
-    """
+    """Save a relay into the knowledge 伝言 component."""
     recipient = _clean(recipient, "recipient", 100)
     sender = _clean(sender, "sender", 100)
     content = _clean(content, "content", 1000)
@@ -711,12 +689,7 @@ def record(repo, recipient, sender, content, recipient_id="",
 
 
 def pending(repo, author, author_id=""):
-    """Undelivered relays addressed to this author.
-
-    Match by Discord author ID, by resolved crew slug, or by
-    exact addressee-name equality.  An unresolved/ambiguous
-    addressee only matches on exact name or ID, never by guess.
-    """
+    """Undelivered relays addressed to this author."""
     author = _clean(author, "author", 100)
     author_id = _clean(author_id, "author_id", 30, required=False)
     author_slug = resolve_recipient(repo, author)["matched"] or ""
@@ -820,15 +793,7 @@ def _embed_text(message):
 
 
 def broadcast_audience(repo, snapshot="", now=None):
-    """People visible recently today in chat and/or VC join logs.
-
-    Text participants are human authors in reply-target channels
-    during the last three hours of the same JST day.  VC joiners
-    are extracted only when voice-log embed bodies are present
-    and explicitly say join/参加/入室; otherwise this degrades to
-    text participants only.  Names are for natural wording, not
-    for forced mentions.
-    """
+    """People visible recently today in chat and/or VC join logs."""
     moment = _moment(now)
     path = _latest_snapshot(repo, snapshot)
     text_people = {}
@@ -1014,12 +979,7 @@ def _voice_events(repo, data, moment):
 
 def _active_voice_sessions(repo, data, moment, notifications,
                            entry):
-    """Current target-VC sessions, incl. marker-backed ones.
-
-    A session is one join until leave/move-away.  Notification
-    markers can restore a session whose join aged out of the
-    snapshot, unless a later leave is visible.
-    """
+    """Current target-VC sessions, incl. marker-backed ones."""
     events = _voice_events(repo, data, moment)
     active = {}
     last_leave = {}
@@ -1306,15 +1266,7 @@ def _vc_reminder_due(repo, entry, data, snapshot_path, moment,
     return due, skipped
 
 def broadcast_due(repo, snapshot="", now=None):
-    """Broadcast relays whose initial/reminder notice is due.
-
-    The first notice is due immediately when an audience is
-    visible (VC joiners or recent text participants today).
-    Later reminders are due after the recorded 60-120 minute
-    interval, up to the recorded 2-3 reminders.  If nobody is
-    visible, the notice stays due rather than being spent into
-    an empty room.
-    """
+    """Broadcast relays whose initial/reminder notice is due."""
     moment = _moment(now)
     audience = broadcast_audience(repo, snapshot=snapshot, now=moment)
     snapshot_path, snapshot_data = _snapshot_data(repo, snapshot)

@@ -23,7 +23,8 @@ name: 返信投稿（公開側）
 # Each run:
 #   1. checks out this repo (code) and the PRIVATE data repo
 #      (KagirizukiR/vrc-news-discord) side by side,
-#   2. copies the responder scripts into the private checkout,
+#   2. runs this repo's scripts against the private checkout
+#      (RESPONDER_REPO=data; no script copy into data),
 #   3. posts every pending responder/outbox/*.json with the bot
 #      token (message_reference replies, reactions, transfers),
 #   4. commits the ledger / posted / failed / outbox changes back
@@ -68,18 +69,19 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: code
+          sparse-checkout: |
+            responder/scripts
 
       - name: Checkout private data repo
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
-          fetch-depth: 0
+          fetch-depth: 1
+          sparse-checkout: |
+            responder
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-
-      - name: Install responder scripts into the private checkout
-        run: cp code/responder/scripts/*.py data/responder/scripts/
 
       - name: Post all pending outbox files
         working-directory: data
@@ -93,7 +95,7 @@ jobs:
             exit 0
           fi
           echo "Pending outbox files: ${FILES[*]}"
-          python3 responder/scripts/post_reply.py "${FILES[@]}"
+          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/post_reply.py "${FILES[@]}"
 
       - name: Commit ledger and archive to the private repo
         if: always()
@@ -104,9 +106,6 @@ jobs:
           # responder/failed may not exist yet in the checkout (it is
           # created lazily by post_reply.py). `git add` on a missing
           # pathspec is fatal -- create the directories first.
-          # The copied public scripts are runtime code only; never
-          # let them make the data tree dirty for rebase/commit-back.
-          git checkout -- responder/scripts
           mkdir -p responder/state responder/posted responder/failed responder/outbox
           git add responder/state responder/posted responder/failed responder/outbox
           if git diff --cached --quiet; then
