@@ -19,13 +19,9 @@ SELECT = os.path.join(HERE, "select_target.py")
 
 TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
                "author_name", "timestamp",
-               # Image descriptors (metadata, not text): the woken
-               # judge needs them to download and view an image
-               # post before reacting (spec 2026-12-06 23:49 JST).
+               # image descriptors for the judge
                "attachments",
-               # 日記！ forwarded reply landing channel (spec
-               # 2026-12-07 03:29 JST): the woken judge must queue
-               # the reply via make_outbox --forward-to-channel-id.
+               # 日記！転送先channel
                "forward_to_channel_id", "component")
 
 
@@ -49,7 +45,6 @@ def run_selections(snapshot, ledger, config, modes):
         futures = {mode: pool.submit(
             _selection_proc, snapshot, ledger, config, mode)
             for mode in modes}
-        # Read-only due check rides the same pool.
         due_future = pool.submit(
             dengon_broadcast_due, snapshot)
         procs = {mode: fut.result()
@@ -99,8 +94,7 @@ def decision_record(snapshot, result, fallback_allowed=True,
                     dengon_due=None):
     targets = result.get("targets") or (
         [result["target"]] if result.get("target") else [])
-    # Wake aggregation cap: random targets max 3/wake;
-    # response triggers are single + immediate by construction.
+    # random max 3/wake; response single+immediate
     if result.get("component") != "response":
         targets = targets[:3]
     brief_targets = [
@@ -122,15 +116,12 @@ def decision_record(snapshot, result, fallback_allowed=True,
         "worker_contract": result.get("worker_contract"),
         "cap_counts": result.get("cap_counts"),
         "recent": result.get("recent"),
-        # B2: 候補なし→APIラベル「投稿」をDBSへ。調停により
-        # 全モード合算で候補ゼロのときだけ1回発火する。
+        # B2 fallback: 全mode候補ゼロ時のみ
         "api_label": "投稿" if fallback else result.get("api_label"),
         "digest": result.get("digest"),
         "remaining_digests": bool(result.get("remaining_digests")),
         "fallback_post": fallback,
-        # 伝言ブロードキャスト期限（recent decision のみ）。
-        # hook はこの有無を wake 条件に含めるため、返信候補
-        # ゼロ・VC参加だけの時でも初回／リマインドが届く。
+        # 伝言期限（recentのみ、hook wake条件）
         "dengon_broadcast_due": dengon_due or [],
         "generator": _code_stamp(),
     }

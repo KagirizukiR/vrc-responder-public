@@ -1,29 +1,15 @@
 #!/usr/bin/env python3
-"""Fetch recent messages (GitHub Actions only; bot token via env).
-
-Writes one snapshot JSON to responder/inbox/. Rules:
-- scope "reply"=configured targets (random replies only here);
-  "mention_scan"=every other readable guild channel/thread at
-  mention_scan.limit_per_channel, for mention detection anywhere.
-  Non-trigger mention_scan messages keep body+metadata skeleton
-  only (no embeds/attachment descriptors/referenced body).
-- author_has_required_role is a bool (member.roles, else member
-  endpoint fallback, else absent=fail-closed); role lists and
-  falsy fields are not stored. Old snapshots with author_roles
-  lists remain readable downstream.
-- referenced_message embedded/fetched for reply context; flags
-  reply_to_bot/note/webhook/news_webhook + reply_ping recorded.
-- attachments descriptors (url/content_type/filename) and
-  guild_emojis (id/name, animated only if true) for image
-  viewing/reaction; bounded embed text for voice-log events.
-- threads: active + archived public, capped newest-first;
-  reply-target parents get scope "reply", others mention_scan.
-- per-channel failure recorded in errors, never aborts the fetch;
-  exit non-zero only if token missing or no reply channel fetched.
-- independent API reads bounded-parallel (MAX_WORKERS),
-  assembled in original order (scope/format unchanged);
-  429 retries honour Retry-After (bounded).
-"""
+"""Fetch messages (Actions only; bot token via env) -> snapshot JSON.
+scope reply=configured targets; mention_scan=other readable
+channels/threads (non-trigger: body+metadata skeleton only).
+author_has_required_role bool (member, else endpoint fallback,
+else absent=fail-closed); falsy fields omitted. Referenced
+message + reply flags, attachment descriptors, guild_emojis,
+bounded embeds recorded. Threads active+archived, capped
+newest-first. Per-channel failure -> errors, never aborts;
+non-zero only if token missing / no reply channel fetched.
+Independent reads bounded-parallel (MAX_WORKERS), assembled in
+original order; 429 honours Retry-After (bounded)."""
 
 import argparse
 import json
