@@ -1,21 +1,8 @@
 name: 返信投稿（公開側）
 
-# Public code shell only. Primary trigger: VM hook pushes
-# post-requests/ when private outbox is non-empty; */30 schedule
-# is the failsafe sweep (every pending file, ledger guard dedupes).
-# Posts via bot token, commits ledger/archive to the private repo.
-# Private responder-post.yml is manual-only (never parallel post).
-# Secrets: DISCORD_BOT_TOKEN, PRIVATE_REPO_TOKEN (private contents).
-
+# Manual spare only. Gateway direct_post is the sole automatic
+# poster; parallel fallback posting caused duplicates.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "post-requests/**"
-  schedule:
-    # Failsafe sweep insurance (see header).
-    - cron: "*/30 * * * *"
   workflow_dispatch:
 
 permissions:

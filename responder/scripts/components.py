@@ -10,363 +10,367 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 API_VERSION = 1
 
 def parse_ts(value):
-    if isinstance(value, datetime):
-        return value
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+  if isinstance(value, datetime):
+    return value
+  return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 def _message_id(message):
-    return str((message or {}).get("id") or "")
+  return str((message or {}).get("id") or "")
 
 def metadata_projection(message, keys=None):
-    msg = message if isinstance(message, dict) else {}
-    forbidden = {"content", "referenced_message"}
-    if keys is None:
-        return {
-            key: value for key, value in msg.items()
-            if key not in forbidden
-        }
+  msg = message if isinstance(message, dict) else {}
+  forbidden = {"content", "referenced_message"}
+  if keys is None:
     return {
-        key: msg[key] for key in keys
-        if key in msg and key not in forbidden
+      key: value for key, value in msg.items()
+      if key not in forbidden
     }
+  return {
+    key: msg[key] for key in keys
+    if key in msg and key not in forbidden
+  }
 
 def is_human_message(message, bot_application_id=""):
-    msg = message if isinstance(message, dict) else {}
-    if msg.get("author_bot") or msg.get("webhook_id"):
-        return False
-    message_type = msg.get("message_type")
-    if message_type is not None and message_type not in (0, 19):
-        return False
-    return str(msg.get("author_id")) != str(bot_application_id or "")
+  msg = message if isinstance(message, dict) else {}
+  if msg.get("author_bot") or msg.get("webhook_id"):
+    return False
+  message_type = msg.get("message_type")
+  if message_type is not None and message_type not in (0, 19):
+    return False
+  return str(msg.get("author_id")) != str(bot_application_id or "")
 
 def human_extract(messages, bot_application_id=""):
-    return [
-        msg for msg in (messages or [])
-        if is_human_message(msg, bot_application_id)
-    ]
+  return [
+    msg for msg in (messages or [])
+    if is_human_message(msg, bot_application_id)
+  ]
 
 def nonhuman_rejection_ids(messages, bot_application_id="",
-                           target_channel_ids=None):
-    targets = ({str(c) for c in target_channel_ids}
-               if target_channel_ids is not None else None)
-    out = []
-    for msg in messages or []:
-        if not isinstance(msg, dict) or not msg.get("id"):
-            continue
-        if not msg.get("author_bot") or msg.get("webhook_id"):
-            continue
-        if str(msg.get("author_id")) == str(bot_application_id or ""):
-            continue
-        message_type = msg.get("message_type")
-        if message_type is not None and message_type not in (0, 19):
-            continue
-        if targets is not None:
-            home = str(msg.get("parent_id")
-                       or msg.get("channel_id") or "")
-            if home not in targets:
-                continue
-        out.append(str(msg["id"]))
-    return out
+             target_channel_ids=None):
+  targets = ({str(c) for c in target_channel_ids}
+       if target_channel_ids is not None else None)
+  out = []
+  for msg in messages or []:
+    if not isinstance(msg, dict) or not msg.get("id"):
+      continue
+    if not msg.get("author_bot") or msg.get("webhook_id"):
+      continue
+    if str(msg.get("author_id")) == str(bot_application_id or ""):
+      continue
+    message_type = msg.get("message_type")
+    if message_type is not None and message_type not in (0, 19):
+      continue
+    if targets is not None:
+      home = str(msg.get("parent_id")
+           or msg.get("channel_id") or "")
+      if home not in targets:
+        continue
+    out.append(str(msg["id"]))
+  return out
 
 def has_required_role(message, required_role_id):
-    if not required_role_id:
-        return True
-    msg = message if isinstance(message, dict) else {}
-    if isinstance(msg.get("author_has_required_role"), bool):
-        return msg["author_has_required_role"]
-    roles = msg.get("author_roles")  # old snapshot: list (or bool)
-    if isinstance(roles, bool):
-        return roles
-    return str(required_role_id) in {str(r) for r in roles or []}
+  if not required_role_id:
+    return True
+  msg = message if isinstance(message, dict) else {}
+  if isinstance(msg.get("author_has_required_role"), bool):
+    return msg["author_has_required_role"]
+  roles = msg.get("author_roles")  # old snapshot: list (or bool)
+  if isinstance(roles, bool):
+    return roles
+  return str(required_role_id) in {str(r) for r in roles or []}
 
 def role_extract(messages, required_role_id, exempt_ids=None):
-    exempt = {str(x) for x in (exempt_ids or [])}
-    return [
-        msg for msg in (messages or [])
-        if _message_id(msg) in exempt
-        or has_required_role(msg, required_role_id)
-    ]
+  exempt = {str(x) for x in (exempt_ids or [])}
+  return [
+    msg for msg in (messages or [])
+    if _message_id(msg) in exempt
+    or has_required_role(msg, required_role_id)
+  ]
 
 def ledger_excluded_ids(ledger, excluded_ids=None):
-    try:
-        import third_structure
-    except ImportError:
-        ledger = ledger if isinstance(ledger, dict) else {}
-        return (
-            {str(x) for x in ledger.get("replied_message_ids", [])}
-            | {str(x) for x in ledger.get("failed_message_ids", [])}
-            | {str(x) for x in ledger.get("rejected_message_ids", [])}
-            | {str(x) for x in (excluded_ids or [])}
-        )
-    return third_structure.ledger_excluded_ids_b2(ledger, excluded_ids)
+  try:
+    import third_structure
+  except ImportError:
+    ledger = ledger if isinstance(ledger, dict) else {}
+    return (
+      {str(x) for x in ledger.get("replied_message_ids", [])}
+      | {str(x) for x in ledger.get("failed_message_ids", [])}
+      | {str(x) for x in ledger.get("rejected_message_ids", [])}
+      | {str(x) for x in (excluded_ids or [])}
+    )
+  return third_structure.ledger_excluded_ids_b2(ledger, excluded_ids)
 
 def ledger_filter(messages, ledger, excluded_ids=None):
-    excluded = ledger_excluded_ids(ledger, excluded_ids)
-    kept, dropped = [], []
-    for msg in messages or []:
-        if _message_id(msg) in excluded:
-            dropped.append(msg)
-        else:
-            kept.append(msg)
-    return kept, dropped
+  excluded = ledger_excluded_ids(ledger, excluded_ids)
+  kept, dropped = [], []
+  for msg in messages or []:
+    if _message_id(msg) in excluded:
+      dropped.append(msg)
+    else:
+      kept.append(msg)
+  return kept, dropped
 
 def recent_pool(candidates, window_hours, now):
-    try:
-        window = float(window_hours)
-    except (TypeError, ValueError):
-        window = 3
-    now = parse_ts(now)
-    pool = []
-    for ts, msg in candidates or []:
-        age_hours = (now - parse_ts(ts)).total_seconds() / 3600.0
-        if 0 <= age_hours < window:
-            pool.append((parse_ts(ts), msg))
-    pool.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
-    return [msg for _ts, msg in pool]
+  try:
+    window = float(window_hours)
+  except (TypeError, ValueError):
+    window = 3
+  now = parse_ts(now)
+  pool = []
+  for ts, msg in candidates or []:
+    age_hours = (now - parse_ts(ts)).total_seconds() / 3600.0
+    if 0 <= age_hours < window:
+      pool.append((parse_ts(ts), msg))
+  pool.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
+  return [msg for _ts, msg in pool]
 
 def _band_pool(candidates, edges, now, closed_end):
-    edges = [float(edge) for edge in (edges or [])]
-    if len(edges) < (2 if closed_end else 1):
-        return None
-    now = parse_ts(now)
-    by_band = {}
-    for ts, msg in candidates or []:
-        ts = parse_ts(ts)
-        age = (now - ts).total_seconds() / 3600.0
-        if age < edges[0] or (closed_end and age >= edges[-1]):
-            continue
-        band = next((i for i in range(len(edges) - 1)
-                     if edges[i] <= age < edges[i + 1]),
-                    len(edges) - 2 if closed_end else len(edges) - 1)
-        by_band.setdefault(band, []).append((ts, msg))
-    if not by_band:
-        return None
-    band = min(by_band)
-    queue = sorted(by_band[band],
-                   key=lambda pair: (pair[0], _message_id(pair[1])))
-    edge = edges[band + 1] if closed_end else edges[band]
-    return (int(edge) if edge.is_integer() else edge), queue
+  edges = [float(edge) for edge in (edges or [])]
+  if len(edges) < (2 if closed_end else 1):
+    return None
+  now = parse_ts(now)
+  by_band = {}
+  for ts, msg in candidates or []:
+    ts = parse_ts(ts)
+    age = (now - ts).total_seconds() / 3600.0
+    if age < edges[0] or (closed_end and age >= edges[-1]):
+      continue
+    band = next((i for i in range(len(edges) - 1)
+          if edges[i] <= age < edges[i + 1]),
+          len(edges) - 2 if closed_end else len(edges) - 1)
+    by_band.setdefault(band, []).append((ts, msg))
+  if not by_band:
+    return None
+  band = min(by_band)
+  queue = sorted(by_band[band],
+         key=lambda pair: (pair[0], _message_id(pair[1])))
+  edge = edges[band + 1] if closed_end else edges[band]
+  return (int(edge) if edge.is_integer() else edge), queue
 
 def periodic_band_pool(candidates, edges, now):
-    return _band_pool(candidates, edges, now, closed_end=True)
+  return _band_pool(candidates, edges, now, closed_end=True)
 
 def longterm_band_pool(candidates, edges, now):
-    return _band_pool(candidates, edges, now, closed_end=False)
+  return _band_pool(candidates, edges, now, closed_end=False)
 
 def home_channel_id(message):
-    msg = message if isinstance(message, dict) else {}
-    return str(
-        msg.get("parent_id") if msg.get("is_thread")
-        else msg.get("channel_id") or "")
+  msg = message if isinstance(message, dict) else {}
+  return str(
+    msg.get("parent_id") if msg.get("is_thread")
+    else msg.get("channel_id") or "")
 
 def channel_kind(message, config_by_id):
-    configured = (config_by_id or {}).get(home_channel_id(message)) or {}
-    return "voice" if str(configured.get("kind") or "text") == "voice" \
-        else "text"
+  configured = (config_by_id or {}).get(home_channel_id(message)) or {}
+  return "voice" if str(configured.get("kind") or "text") == "voice" \
+    else "text"
 
 def consecutive_channel_states(snapshot, config, limits, now, bot_id,
-                               ignore_message_ids=None):
-    config = config or {}
-    limits = limits or {}
-    now = parse_ts(now)
-    config_by_id = {
-        str(channel.get("id")): channel
-        for channel in config.get("channels", [])
-        if isinstance(channel, dict)
-    }
+               ignore_message_ids=None):
+  config = config or {}
+  limits = limits or {}
+  now = parse_ts(now)
+  config_by_id = {
+    str(channel.get("id")): channel
+    for channel in config.get("channels", [])
+    if isinstance(channel, dict)
+  }
+  try:
+    limit = int(limits.get("max_consecutive_text_replies", 2))
+  except (TypeError, ValueError):
+    limit = 2
+  ignore_ids = {str(x) for x in (ignore_message_ids or [])}
+  grouped = {}
+  for msg in (snapshot or {}).get("messages", []):
+    if _message_id(msg) in ignore_ids:
+      continue
     try:
-        limit = int(limits.get("max_consecutive_text_replies", 2))
-    except (TypeError, ValueError):
-        limit = 2
-    ignore_ids = {str(x) for x in (ignore_message_ids or [])}
-    grouped = {}
-    for msg in (snapshot or {}).get("messages", []):
-        if _message_id(msg) in ignore_ids:
-            continue
-        try:
-            ts = parse_ts(msg["timestamp"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if ts > now:
-            continue
-        grouped.setdefault(
-            str(msg.get("channel_id") or ""), []).append((ts, msg))
+      ts = parse_ts(msg["timestamp"])
+    except (KeyError, TypeError, ValueError):
+      continue
+    if ts > now:
+      continue
+    grouped.setdefault(
+      str(msg.get("channel_id") or ""), []).append((ts, msg))
 
-    states = {}
-    for channel_id, pairs in grouped.items():
-        pairs.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
-        trailing = 0
-        for _ts, msg in reversed(pairs):
-            if bot_id and str(msg.get("author_id") or "") == str(bot_id):
-                trailing += 1
-            else:
-                break
-        latest = pairs[-1][1]
-        kind = channel_kind(latest, config_by_id)
-        states[channel_id] = {
-            "channel_id": channel_id,
-            "channel_name": latest.get("channel_name") or "",
-            "is_thread": bool(latest.get("is_thread")),
-            "parent_id": (
-                str(latest["parent_id"])
-                if latest.get("parent_id") else None),
-            "parent_name": latest.get("parent_name"),
-            "channel_kind": kind,
-            "reply_target": home_channel_id(latest) in config_by_id,
-            "trailing_bunshin_posts": trailing,
-            "limit": limit if limit > 0 else None,
-            "blocked": bool(
-                kind == "text" and limit > 0 and trailing >= limit),
-        }
-    return states
+  states = {}
+  for channel_id, pairs in grouped.items():
+    pairs.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
+    trailing = 0
+    for _ts, msg in reversed(pairs):
+      if bot_id and str(msg.get("author_id") or "") == str(bot_id):
+        trailing += 1
+      else:
+        break
+    latest = pairs[-1][1]
+    kind = channel_kind(latest, config_by_id)
+    states[channel_id] = {
+      "channel_id": channel_id,
+      "channel_name": latest.get("channel_name") or "",
+      "is_thread": bool(latest.get("is_thread")),
+      "parent_id": (
+        str(latest["parent_id"])
+        if latest.get("parent_id") else None),
+      "parent_name": latest.get("parent_name"),
+      "channel_kind": kind,
+      "reply_target": home_channel_id(latest) in config_by_id,
+      "trailing_bunshin_posts": trailing,
+      "limit": limit if limit > 0 else None,
+      "blocked": bool(
+        kind == "text" and limit > 0 and trailing >= limit),
+    }
+  return states
 
 def random_gate(rng, probability):
-    return rng.random() < float(probability)
+  return rng.random() < float(probability)
 
 def random_gate_choice(rng, pool, probability):
-    if not random_gate(rng, probability):
-        return False, None
-    if not pool:
-        return True, None
-    return True, rng.choice(pool)
+  if not random_gate(rng, probability):
+    return False, None
+  if not pool:
+    return True, None
+  return True, rng.choice(pool)
 
 def seeded_random(seed=None):
-    return random.Random(seed)
+  return random.Random(seed)
 
 def random_gate_choices(rng, pool, probability, count=1):
-    if not random_gate(rng, probability):
-        return False, []
-    pool = list(pool or [])
-    try:
-        count = int(count)
-    except (TypeError, ValueError):
-        count = 1
-    count = max(0, min(count, len(pool)))
-    if count == 0:
-        return True, []
-    if count == 1:
-        return True, [rng.choice(pool)]
-    return True, rng.sample(pool, count)
+  if not random_gate(rng, probability):
+    return False, []
+  pool = list(pool or [])
+  try:
+    count = int(count)
+  except (TypeError, ValueError):
+    count = 1
+  count = max(0, min(count, len(pool)))
+  if count == 0:
+    return True, []
+  if count == 1:
+    return True, [rng.choice(pool)]
+  return True, rng.sample(pool, count)
 
 _VOICE_ID_RE = re.compile(r"(\d{5,})")
 
 def _voice_event_time(embed, message):
-    stamp = (embed or {}).get("timestamp") or \
-        (message or {}).get("timestamp")
-    try:
-        return parse_ts(stamp)
-    except (TypeError, ValueError):
-        return None
+  stamp = (embed or {}).get("timestamp") or \
+    (message or {}).get("timestamp")
+  try:
+    return parse_ts(stamp)
+  except (TypeError, ValueError):
+    return None
 
 def voice_join_events(snapshot, config, ledger, now,
-                      queued_participant_ids=None):
-    snapshot = snapshot if isinstance(snapshot, dict) else {}
-    config = config if isinstance(config, dict) else {}
-    cfg = config.get("voice_greeting") or {}
-    if not cfg.get("enabled", True):
-        return []
-    source_id = str(cfg.get("source_channel_id") or "")
-    source_name = str(cfg.get("source_channel_name") or "voice-log")
-    target_name = str(cfg.get("target_voice_channel_name") or "")
-    max_age = float(cfg.get("max_event_age_minutes", 15)) * 60
-    cooldown = float(cfg.get("cooldown_minutes", 120)) * 60
-    bot_id = str(config.get("bot_application_id") or "")
-    participants = snapshot.get("voice_participants") or {}
-    authors = {}
-    for msg in snapshot.get("messages") or []:
-        if isinstance(msg, dict) and msg.get("author_id"):
-            authors[str(msg["author_id"])] = msg
-    ledger = ledger if isinstance(ledger, dict) else {}
-    done = {str(x) for x in ledger.get("replied_message_ids", [])}
-    done |= {str(x) for x in ledger.get("failed_message_ids", [])}
-    queued = {str(x) for x in (queued_participant_ids or [])}
-    last_greeted = {}
-    for post in ledger.get("posts", []):
-        pid = str(post.get("vc_participant_id") or "")
-        if not pid:
-            continue
-        try:
-            posted = parse_ts(post.get("posted_at"))
-        except (TypeError, ValueError):
-            continue
-        if pid not in last_greeted or posted > last_greeted[pid]:
-            last_greeted[pid] = posted
-    events = []
-    seen_participants = set()
-    for msg in snapshot.get("messages") or []:
-        if not isinstance(msg, dict):
-            continue
-        if source_id:
-            if str(msg.get("channel_id") or "") != source_id:
-                continue
-        elif msg.get("channel_name") != source_name:
-            continue
-        for embed in msg.get("embeds") or []:
-            if not isinstance(embed, dict):
-                continue
-            title = str(embed.get("title") or "").lower()
-            description = str(embed.get("description") or "")
-            if "joined voice" in title:
-                destination = description
-            elif "changed voice" in title:
-                after = [line for line in description.splitlines()
-                         if "after" in line.lower()]
-                destination = after[0] if after else ""
-            else:
-                continue
-            if target_name and target_name not in destination:
-                continue
-            footer = str((embed.get("footer") or {}).get("text")
-                         or "")
-            match = _VOICE_ID_RE.search(footer)
-            if not match:
-                continue
-            participant_id = match.group(1)
-            if participant_id == bot_id or \
-                    participant_id in seen_participants or \
-                    participant_id in queued:
-                continue
-            info = participants.get(participant_id)
-            if info is None and participant_id in authors:
-                author = authors[participant_id]
-                info = {"name": author.get("author_name", ""),
-                        "bot": bool(author.get("author_bot"))}
-            if not isinstance(info, dict) or info.get("bot"):
-                continue
-            event_at = _voice_event_time(embed, msg)
-            if event_at is None:
-                continue
-            age = (now - event_at).total_seconds()
-            if age < -60 or age > max_age:
-                continue
-            event_id = f"{msg.get('id')}-{participant_id}"
-            if event_id in done:
-                continue
-            greeted = last_greeted.get(participant_id)
-            if greeted is not None and \
-                    (now - greeted).total_seconds() < cooldown:
-                continue
-            name = str((embed.get("author") or {}).get("name")
-                       or info.get("name") or "みんな")
-            name = re.sub(r"#\d{4}$", "", name).strip() or "みんな"
-            seen_participants.add(participant_id)
-            events.append({
-                "event_id": event_id,
-                "message_id": str(msg.get("id") or ""),
-                "participant_id": participant_id,
-                "participant_name": name,
-                "event_at": event_at.isoformat(),
-                "channel_id": str(
-                    cfg.get("target_channel_id") or ""),
-            })
-    return events
+           queued_participant_ids=None):
+  snapshot = snapshot if isinstance(snapshot, dict) else {}
+  config = config if isinstance(config, dict) else {}
+  cfg = config.get("voice_greeting") or {}
+  if not cfg.get("enabled", True):
+    return []
+  source_id = str(cfg.get("source_channel_id") or "")
+  source_name = str(cfg.get("source_channel_name") or "voice-log")
+  target_name = str(cfg.get("target_voice_channel_name") or "")
+  max_age = float(cfg.get("max_event_age_minutes", 15)) * 60
+  cooldown = float(cfg.get("cooldown_minutes", 120)) * 60
+  bot_id = str(config.get("bot_application_id") or "")
+  participants = snapshot.get("voice_participants") or {}
+  authors = {}
+  for msg in snapshot.get("messages") or []:
+    if isinstance(msg, dict) and msg.get("author_id"):
+      authors[str(msg["author_id"])] = msg
+  ledger = ledger if isinstance(ledger, dict) else {}
+  done = {str(x) for x in ledger.get("replied_message_ids", [])}
+  done |= {str(x) for x in ledger.get("failed_message_ids", [])}
+  done |= {str(p.get("target_message_id") or "")
+    for p in ledger.get("posts", [])}
+  done |= {str(k).split(":", 1)[-1] for k, v in
+    (ledger.get("posting_intents") or {}).items() if v}
+  queued = {str(x) for x in (queued_participant_ids or [])}
+  last_greeted = {}
+  for post in ledger.get("posts", []):
+    pid = str(post.get("vc_participant_id") or "")
+    if not pid:
+      continue
+    try:
+      posted = parse_ts(post.get("posted_at"))
+    except (TypeError, ValueError):
+      continue
+    if pid not in last_greeted or posted > last_greeted[pid]:
+      last_greeted[pid] = posted
+  events = []
+  seen_participants = set()
+  for msg in snapshot.get("messages") or []:
+    if not isinstance(msg, dict):
+      continue
+    if source_id:
+      if str(msg.get("channel_id") or "") != source_id:
+        continue
+    elif msg.get("channel_name") != source_name:
+      continue
+    for embed in msg.get("embeds") or []:
+      if not isinstance(embed, dict):
+        continue
+      title = str(embed.get("title") or "").lower()
+      description = str(embed.get("description") or "")
+      if "joined voice" in title:
+        destination = description
+      elif "changed voice" in title:
+        after = [line for line in description.splitlines()
+            if "after" in line.lower()]
+        destination = after[0] if after else ""
+      else:
+        continue
+      if target_name and target_name not in destination:
+        continue
+      footer = str((embed.get("footer") or {}).get("text")
+            or "")
+      match = _VOICE_ID_RE.search(footer)
+      if not match:
+        continue
+      participant_id = match.group(1)
+      if participant_id == bot_id or \
+          participant_id in seen_participants or \
+          participant_id in queued:
+        continue
+      info = participants.get(participant_id)
+      if info is None and participant_id in authors:
+        author = authors[participant_id]
+        info = {"name": author.get("author_name", ""),
+            "bot": bool(author.get("author_bot"))}
+      if not isinstance(info, dict) or info.get("bot"):
+        continue
+      event_at = _voice_event_time(embed, msg)
+      if event_at is None:
+        continue
+      age = (now - event_at).total_seconds()
+      if age < -60 or age > max_age:
+        continue
+      event_id = f"{msg.get('id')}-{participant_id}"
+      if event_id in done:
+        continue
+      greeted = last_greeted.get(participant_id)
+      if greeted is not None and \
+          (now - greeted).total_seconds() < cooldown:
+        continue
+      name = str((embed.get("author") or {}).get("name")
+           or info.get("name") or "みんな")
+      name = re.sub(r"#\d{4}$", "", name).strip() or "みんな"
+      seen_participants.add(participant_id)
+      events.append({
+        "event_id": event_id,
+        "message_id": str(msg.get("id") or ""),
+        "participant_id": participant_id,
+        "participant_name": name,
+        "event_at": event_at.isoformat(),
+        "channel_id": str(
+          cfg.get("target_channel_id") or ""),
+      })
+  return events
 
 def voice_greeting_text(event):
-    name = str((event or {}).get("participant_name") or "みんな")
-    variants = (
-        f"{name}、いらっしゃい！るるだよ、よろしくね",
-        f"やっほ、{name}！るるもいるよ、ゆっくりしてってね",
-        f"{name}、来てくれたんだね。るるだよ、よろしく！",
-    )
-    seed = sum(str((event or {}).get("event_id") or "").encode())
-    return variants[seed % len(variants)]
+  name = str((event or {}).get("participant_name") or "みんな")
+  variants = (
+    f"{name}、いらっしゃい！るるだよ、よろしくね",
+    f"やっほ、{name}！るるもいるよ、ゆっくりしてってね",
+    f"{name}、来てくれたんだね。るるだよ、よろしく！",
+  )
+  seed = sum(str((event or {}).get("event_id") or "").encode())
+  return variants[seed % len(variants)]

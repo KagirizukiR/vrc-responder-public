@@ -41,12 +41,18 @@ def save_json(path, data):
         if key not in seen:
           data["posts"].append(post); seen.add(key)
       for k in ("replied_message_ids", "failed_message_ids",
-           "transfer_message_ids", "reacted_message_ids"):
+           "transfer_message_ids", "reacted_message_ids",
+           "transfer_failed_ids", "reaction_failed_ids",
+           "rejected_message_ids"):
         merged = list(dict.fromkeys(
           [str(x) for x in old.get(k) or []] +
           [str(x) for x in data.get(k) or []]))
         if merged:
           data[k] = merged
+      intents = dict(old.get("posting_intents") or {})
+      intents.update(data.get("posting_intents") or {})
+      data["posting_intents"] = {
+        k: v for k, v in intents.items() if v}
   if isinstance(data, dict) and "posts" in data:  # ledger prune
     data["posts"] = data["posts"][-2000:]
     for k in ("failed_posts", "duplicate_incidents"):
@@ -56,7 +62,7 @@ def save_json(path, data):
   tmp = path + ".tmp-%d" % os.getpid()
   with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(data, fh, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    fh.write("\n")
+    fh.write("\n"); fh.flush(); os.fsync(fh.fileno())
   os.replace(tmp, path)
 def send_message(token, channel_id, content, target_id=None,
         guild_id=None):
@@ -80,7 +86,7 @@ def send_message(token, channel_id, content, target_id=None,
     headers={
       "Authorization": f"Bot {token}",
       "Content-Type": "application/json",
-      "User-Agent": "VRC-Responder/0.1 (GitHub Actions)",
+      "User-Agent": "VRC-Responder (GitHub Actions)",
     },
     method="POST",
   )
@@ -107,7 +113,7 @@ def add_reaction(token, channel_id, message_id, emoji):
     url,
     headers={
       "Authorization": f"Bot {token}",
-      "User-Agent": "VRC-Responder/0.1 (GitHub Actions)",
+      "User-Agent": "VRC-Responder (GitHub Actions)",
     },
     method="PUT",
   )
@@ -145,7 +151,7 @@ def trailing_bot_posts(token, channel_id, bot_id, limit=20,
   url = f"{API_BASE}/channels/{channel_id}/messages?limit={limit}"
   req = urllib.request.Request(url, headers={
     "Authorization": f"Bot {token}",
-    "User-Agent": "VRC-Responder/0.1 (GitHub Actions)"})
+    "User-Agent": "VRC-Responder (GitHub Actions)"})
   with urllib.request.urlopen(req, timeout=30) as resp:
     messages = json.loads(resp.read().decode("utf-8"))
   ignore = {str(x) for x in (ignore_message_ids or [])}
@@ -159,6 +165,20 @@ def trailing_bot_posts(token, channel_id, bot_id, limit=20,
     else:
       break
   return trailing
+def find_existing_post(token, channel_id, bot_id, target, content):
+  url = f"{API_BASE}/channels/{channel_id}/messages?limit=100"
+  req = urllib.request.Request(url, headers={"Authorization": f"Bot {token}", "User-Agent": "VRC-Responder"})
+  with urllib.request.urlopen(req, timeout=30) as resp:
+    messages = json.loads(resp.read().decode("utf-8"))
+  for msg in messages:
+    if str((msg.get("author") or {}).get("id") or "") != str(bot_id):
+      continue
+    ref = str((msg.get("message_reference") or {}).get("message_id") or (msg.get("referenced_message") or {}).get("id") or "")
+    body = str(msg.get("content") or "")
+    if ref == str(target) or (content and (
+        body == content or body.startswith(content + "\n"))):
+      return str(msg.get("id") or "")
+  return ""
 def item_kind(item):
   kind = item.get("kind")
   return kind if kind in ("reply", "transfer", "reaction") \
@@ -244,6 +264,12 @@ def _main_locked():
   failed_ids |= {
     f"reaction:{x}" for x in ledger["reaction_failed_ids"]}
   ledger.setdefault("duplicate_incidents", [])
+  intents = ledger.setdefault("posting_intents", {})
+  posted_keys = {str(p.get("dedupe_key") or
+      f"{p.get('kind','reply')}:{p.get('target_message_id','')}")
+      for p in ledger["posts"] if p.get("bot_message_id")
+      or p.get("kind") == "reaction"}
+  seen_keys = set()
   attempts_path = args.attempts_file or os.path.join(
     os.path.dirname(os.path.abspath(args.ledger)),
     "outbox_attempts.json")
@@ -299,6 +325,47 @@ def _main_locked():
     kind = item_kind(item)
     key = dedupe_key(item)
     attempt_key = target if kind == "reply" else key
+    def archive_file(dest_dir):
+      os.makedirs(dest_dir, exist_ok=True); dest = os.path.join(dest_dir, os.path.basename(path))
+      if os.path.abspath(dest) != os.path.abspath(path):
+        os.remove(path) if os.path.exists(dest) else os.replace(path, dest)
+    if key in seen_keys:
+      archive_file(args.archive_dir); continue
+    seen_keys.add(key)
+    revival = kind == "reply" and third_structure.re_replyable(ledger, target)
+    if key in posted_keys and not revival:
+      intents[key] = None; archive_file(args.archive_dir)
+      changed = True; continue
+    if intents.get(key) and not args.dry_run:
+      existing = ""
+      if kind != "reaction" and token:
+        for cid in dict.fromkeys([channel_id, str(
+            item.get("forward_to_channel_id") or "")]):
+          if not cid:
+            continue
+          try:
+            existing = find_existing_post(
+              token, cid, config.get("bot_application_id"),
+              target, content)
+          except Exception:
+            existing = ""
+          if existing:
+            break
+      if existing:
+        ledger["posts"].append({"posted_at": now.isoformat(), "kind": kind, "dedupe_key": key, "channel_id": channel_id, "target_message_id": target, "bot_message_id": existing, "reason": item.get("reason", ""), "component": item.get("component", ""), "resend": False, "dry_run": False, "recovered_intent": True})
+        if kind == "transfer":
+          ledger["transfer_message_ids"].append(target)
+          transferred.add(target)
+        else:
+          ledger["replied_message_ids"].append(target)
+          replied.add(target)
+        intents[key] = None; posted_keys.add(key)
+        changed = True; archive_file(args.archive_dir); continue
+      retire_file(ledger, failed_ids, attempts, path, item, now,
+          "posting outcome unknown; not resending")
+      intents[key] = None; changed = True
+      attempts_changed = True; archive_file(args.failed_dir)
+      continue
     if kind == "reaction":
       emoji = str(item.get("emoji") or "").strip()
       if not target or not channel_id or not emoji:
@@ -344,10 +411,14 @@ def _main_locked():
         int((attempts.get(attempt_key) or {})
           .get("attempts", 0)) >= 1
         or "requeued_at" in item)
+      if not args.dry_run:
+        intents[key] = {"at": now.isoformat(), "target": target}
+        save_json(args.ledger, ledger)
       try:
         if not args.dry_run:
           add_reaction(token, channel_id, target, emoji)
       except urllib.error.HTTPError as exc:
+        intents[key] = None; changed = True
         detail = http_error_detail(exc)
         if exc.code in PERMANENT_HTTP_CODES \
             or exc.code == 400:
@@ -375,6 +446,7 @@ def _main_locked():
         failed = True
         continue
       drop_attempt(attempt_key)
+      intents[key] = None; posted_keys.add(key)
       ledger["reacted_message_ids"].append(target)
       reacted.add(target)
       ledger["posts"].append({
@@ -539,6 +611,10 @@ def _main_locked():
     forward_to = str(item.get("forward_to_channel_id") or "")
     if kind != "reply":
       forward_to = ""
+    if not args.dry_run:
+      intents[key] = {"at": now.isoformat(), "target": target,
+          "channel_id": forward_to or channel_id}
+      save_json(args.ledger, ledger)
     try:
       if args.dry_run:
         bot_message_id = f"dry-run-{target}"
@@ -607,6 +683,7 @@ def _main_locked():
             fallback = "plain_system_message_forwarded"
             posted_channel = forward_id
     except urllib.error.HTTPError as exc:
+      intents[key] = None; changed = True
       detail = (getattr(exc, "discord_detail", None)
            or http_error_detail(exc))
       if exc.code in PERMANENT_HTTP_CODES:
@@ -632,6 +709,7 @@ def _main_locked():
       failed = True
       continue
     drop_attempt(attempt_key)
+    intents[key] = None; posted_keys.add(key)
     if kind == "transfer":
       ledger["transfer_message_ids"].append(target)
       transferred.add(target)
@@ -673,9 +751,7 @@ def _main_locked():
     })
     changed = True
     save_json(args.ledger, ledger)
-    os.makedirs(args.archive_dir, exist_ok=True)
-    dest = os.path.join(args.archive_dir, os.path.basename(path))
-    os.replace(path, dest)
+    archive_file(args.archive_dir)
     print(f"posted {kind} for {target} in {channel_id} "
        f"(bot message {bot_message_id})")
   if changed:
