@@ -1,25 +1,5 @@
 #!/usr/bin/env python3
-"""GitHub Actions side: recent + periodic + longterm decisions.
-
-Runs select_target.py in --selection-mode recent (response
-triggers + recent window pool) and --selection-mode periodic
-(age bands from 3h), brief mode, and writes
-responder/recent/decision.json and
-responder/periodic/decision.json and (長期コンポーネント,
-2026-12-07 21:57 JST) --selection-mode longterm writing
-responder/longterm/decision.json. Pure set operations on the
-snapshot and the ledger -- no LLM, no reply text is created
-here. The VM hooks only watch the decision files and wake an
-LLM when one carries an un-woken decision=reply. The recent
-decision also carries dengon_broadcast_due (みんな宛て伝言の
-初回／リマインド期限、2026-12-08) so the hook wakes a worker
-on the deadline alone, even with no reply candidate.
-
-Periodic selection moved onto this same base on 2026-12-07
-21:54 JST (あ〜る): VM hook poll 3min -> public workflow fetch
-+ decision computation -> VM worker wake, exactly like recent.
-The old VM-side 10-minute mechanical selection is abolished.
-"""
+"""Recent/periodic/longterm decisions; no LLM text."""
 import argparse
 import hashlib
 import json
@@ -256,10 +236,30 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
                 fh.write("\n")
         except FileExistsError:
             continue
+        _record_greeting(repo, item, event, now)
         queued += 1
         print(f"voice greeting queued: {event['participant_name']} "
               f"({event['event_id']})")
     return queued
+
+
+def _record_greeting(repo, item, event, now):
+    path = os.path.join(repo, "responder", "state",
+                        "vocabulary_usage.json")
+    try:
+        usage = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        usage = []
+    expr = item["content"].replace(
+        event["participant_name"], "{name}", 1)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    usage.append({"expression": expr,
+                  "category": "VC挨拶-参加",
+                  "channel_id": event["channel_id"],
+                  "at": now.isoformat()})
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(usage[-1000:], fh, ensure_ascii=False, indent=1)
+        fh.write("\n")
 
 
 def main():
