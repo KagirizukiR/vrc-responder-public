@@ -1,117 +1,5 @@
 #!/usr/bin/env python3
-"""Post queued replies and transfer notices with the bot token.
-
-Runs ONLY inside GitHub Actions, where the bot token is available as the
-DISCORD_BOT_TOKEN secret. Input is one or more outbox JSON files written
-by the Muse worker, each shaped as:
-
-  {
-    "kind": "reply" | "transfer",
-    "dedupe_key": "reply:<id>" | "transfer:<id>",
-    "target_message_id": "...",
-    "channel_id": "...",
-    "content": "reply text",
-    "reason": "mention" | "random" | "transfer",
-    "component": "response" | "recent" | "periodic" | "longterm",
-    "created_at": "ISO-8601"
-  }
-Transfer notices (response module) are plain messages to ざつだん！
-about a reply to a news/function webhook post. They have their own
-dedupe key and ledger lists, never mark the human message replied,
-and are outside the hourly cap and consecutive-reply limit. The
-same failsafe sweep / resend / permanent-failure handling applies.
-
-Reaction items (spec 2026-12-06 23:49 JST, あ〜る) carry
-"kind": "reaction" and an "emoji" (a unicode emoji, or a guild
-custom emoji as "name:id") instead of "content". This script adds
-the reaction with PUT .../reactions/{emoji}/@me. At most one
-reaction per message: the ledger's "reacted_message_ids" is the
-guard, and failures land in "reaction_failed_ids" (never in
-failed_message_ids, so a failed reaction cannot block a later
-text reply to the same message). Reactions post no message, so
-they are outside the hourly caps, the cooldown and the
-consecutive-reply limit, and consume nothing from any cap
-(cap_accounting.py counts kind="reply" posts only). A reaction
-and a text reply to the same message may coexist.
-A reply item may carry "forward_to_channel_id" (日記！ forwarded
-replies, あ〜る 2026-12-07 03:29 JST): the reply is then posted as
-a PLAIN message into that channel (ざつだん！) with the target
-message URL attached, never in place in 日記！, so the diary's
-archive character is preserved. It stays kind="reply" for ledger
-dedupe and the random caps, and the ledger post records
-forward_to_channel_id; since 2026-12-08 10:29 JST (あ〜る指摘)
-it IS counted in the destination channel's consecutive-reply
-trailing run and this script rechecks that limit on the
-destination channel before posting (the old exemption flooded
-ざつだん！). Only response-module items stay exempt.
-A reply item may carry "suppress_forward_fallback": true (content-
-less webhook-reply target, あ〜る 2026-12-06 12:22 JST): the plain
-in-place fallback still runs, but the ざつだん！ forward fallback
-never does; a refused in-place post is a permanent failure.
-
-Safety guards (enforced here, on top of the Muse-side selection, so a
-stale or duplicated outbox file can never cause a duplicate or an
-over-limit post):
-  * a target_message_id already in responder/state/ledger.json is skipped
-  * hourly caps and cooldown (recent/periodic split 2026-12-06
-    09:13 JST, accounting shared with select_target.py via
-    cap_accounting.py): recent+post 30/hour,
-    periodic+longterm 20/hour, combined 50/hour
-    (2026-12-08 10:33 JST, あ〜る), applying ONLY
-    to random replies -- counting and
-    blocking alike. Attribution is the outbox/ledger "component"
-    field; legacy random items without it are periodic-side. What
-    counts is defined by cap_accounting.counted_random_posts():
-    random replies delivered normally, exactly once. Mentions,
-    failsafe resends, unposted/failed items, and every post of a
-    duplicate-incident target consume 0 and are never blocked by
-    the caps or the cooldown. A "resend" here means the outbox
-    file was already processed at least once before (an entry in
-    outbox_attempts.json) or carries a "requeued_at" marker; a
-    delivered resend is recorded in the ledger with "resend": true
-    so the accounting can exclude it. Duplicate incidents detected
-    in the ledger are recorded under "duplicate_incidents".
-  * on success the target id and the post record (including the bot's own
-    new message id) are appended to the ledger, and the outbox file is
-    moved to responder/posted/ so it is never processed twice
-  * permanent post failures (spec change 2026-12-06 01:51 JST): if
-    Discord answers HTTP 401/403/404 -- e.g. a mention detected in a
-    channel the bot can read but not post to, now that mentions are
-    answered in any readable channel -- retrying will never succeed.
-    The failure is recorded in the ledger ("failed_posts" list +
-    "failed_message_ids" set) and the outbox file is moved to
-    responder/failed/, so neither this script nor select_target.py
-    ever queues that target again. Other errors (network, 5xx, 429)
-    stay transient: the file is left in place and the run exits
-    non-zero as before.
-  * failsafe sweep (spec change 2026-12-06 02:11 JST): the workflow
-    now hands this script EVERY pending outbox file on every run
-    (push, schedule and manual alike), not just the files changed by
-    one push. A file skipped by a transient guard (hourly cap /
-    cooldown) or hit by a transient send error used to be stranded
-    forever, because no later push ever re-included it (this is what
-    stranded reply-1578780543322161183 on 2026-12-06: the hourly cap
-    was full at its push, the guard skipped it, and nothing retried
-    it). Guard skips and transient errors are now recorded in
-    responder/state/outbox_attempts.json (attempt count, first/last
-    attempt, last reason), so the next sweep picks the file up again
-    once the guard opens. Retries are bounded: a file still unposted
-    after config "failsafe".max_pending_hours since its created_at,
-    or after max_attempts recorded attempts, is retired like a
-    permanent failure (ledger failed_posts entry + move to failed/),
-    so a stale reply is never posted days later and a broken target
-    is never retried forever. Mentions are processed before random
-    replies (then oldest first), matching their priority in
-    select_target.py.
-
-Replies are sent with message_reference pointing at the target message.
-For the voice channel (りびんぐ＆寝室), channel_id is the voice channel's
-own id, which posts into its built-in text chat (VC chat).
-
-Usage:
-  DISCORD_BOT_TOKEN=... python3 post_reply.py outbox1.json [outbox2.json]
-  python3 post_reply.py --dry-run outbox1.json   # no network, fake ids
-"""
+"""outbox返信・転送・リアクションを投稿し台帳へ記録する。"""
 
 import argparse
 import json
@@ -856,8 +744,12 @@ def main():
             ledger["transfer_message_ids"].append(target)
             transferred.add(target)
         else:
-            ledger["replied_message_ids"].append(target)
-            replied.add(target)
+            digest_ids = [str(x) for x in
+                          item.get("digest_message_ids") or [target]]
+            for mid in dict.fromkeys([target] + digest_ids):
+                if mid not in replied:
+                    ledger["replied_message_ids"].append(mid)
+                    replied.add(mid)
         ledger["posts"].append({
             "posted_at": now.isoformat(),
             "kind": kind,
@@ -876,6 +768,8 @@ def main():
                 "exempt_kind", "cap_exempt",
                 "consecutive_exempt")
                if item.get(k)}),
+            **({"digest_message_ids": item["digest_message_ids"]}
+               if item.get("digest_message_ids") else {}),
             **({"forward_to_channel_id": forward_to,
                 "target_channel_id": channel_id}
                if forward_to else {}),

@@ -1,14 +1,5 @@
 #!/usr/bin/env python3
-"""Third-structure (B2) mechanical layer for るる.
-
-Implements the mechanical parts of あ〜る's third-structure design
- STB API labels, ledger tags (再返信可/ノート済/
-再ノート可/投稿済), flag routing, time extraction pools, context
-A/B/C assembly, digest definition, random selection with digest
-resend, restriction checks (consecutive/interval/caps), and the
-replied-ledger revival scan. Judgment and text generation stay
-with the LLM worker (DBS); this module is pure/mechanical.
-"""
+"""B2機械層: 台帳タグ・時間抽出・文脈ダイジェスト・復活判定。"""
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -224,61 +215,82 @@ def _similar(a, b):
 
 
 def build_digest(snapshot_by_id, candidate):
-    """文脈モジュール A/B/C + 整理(時系列) -> ダイジェスト."""
-    msgs = list(snapshot_by_id.values())
-    chan = [m for m in msgs
-            if str(m.get("channel_id")) ==
-            str(candidate.get("channel_id"))]
-    chan.sort(key=lambda m: (str(m.get("timestamp")),
-                             str(m.get("id"))))
-    idx = next((i for i, m in enumerate(chan)
-                if str(m.get("id")) == str(candidate.get("id"))),
-               None)
+    """選出前後・類似拡張・リプライ連鎖を時系列ダイジェスト化。"""
+    by_id = {str(k): v for k, v in (snapshot_by_id or {}).items()}
+    by_id[str(candidate.get("id"))] = candidate
+    channels = {}
+    for msg in by_id.values():
+        channels.setdefault(str(msg.get("channel_id")), []).append(msg)
+    for msgs in channels.values():
+        msgs.sort(key=lambda m: (str(m.get("timestamp")),
+                                 str(m.get("id"))))
+
+    def around(msg, count=2):
+        chan = channels.get(str(msg.get("channel_id")), [])
+        idx = next((i for i, m in enumerate(chan)
+                    if str(m.get("id")) == str(msg.get("id"))), None)
+        if idx is None:
+            return [], []
+        return (chan[max(0, idx - count):idx],
+                chan[idx + 1:idx + 1 + count])
+
     picked = {str(candidate.get("id")): candidate}
-    if idx is not None:
-        # B: previous 1-2; extend up to 2 more rounds while the
-        # boundary message is same-author or near-identical.
-        start = max(0, idx - 2)
+    before, after = around(candidate)
+    for msg in before + after:
+        picked[str(msg.get("id"))] = msg
+    # 前後それぞれ、境界と類似する間だけ最大2回・各2件拡張。
+    for initial, step in ((before, -1), (after, 1)):
+        edge = initial[0] if step < 0 and initial else \
+            initial[-1] if initial else candidate
         for _ in range(2):
-            if start == 0:
+            chan = channels.get(str(edge.get("channel_id")), [])
+            idx = next((i for i, m in enumerate(chan)
+                        if str(m.get("id")) == str(edge.get("id"))),
+                       None)
+            if idx is None:
                 break
-            boundary = chan[start]
-            prev = chan[start - 1]
-            if (str(boundary.get("author_id")) ==
-                    str(prev.get("author_id"))
-                    or _similar(boundary.get("content"),
-                                prev.get("content"))):
-                start = max(0, start - 2)
-            else:
+            nxt_idx = idx + step
+            if not 0 <= nxt_idx < len(chan):
                 break
-        for m in chan[start:idx]:
-            picked[str(m.get("id"))] = m
-    # C: reply chain, up to 2 more rounds.
-    frontier = list(picked.values())
+            nxt = chan[nxt_idx]
+            if not (str(edge.get("author_id")) ==
+                    str(nxt.get("author_id"))
+                    or _similar(edge.get("content"),
+                                nxt.get("content"))):
+                break
+            lo = max(0, nxt_idx - 1) if step < 0 else nxt_idx
+            hi = nxt_idx + 1 if step < 0 else min(len(chan),
+                                                  nxt_idx + 2)
+            for msg in chan[lo:hi]:
+                picked[str(msg.get("id"))] = msg
+            edge = chan[lo] if step < 0 else chan[hi - 1]
+
+    # リプライ元＋あと2回。各親の前後2件も含める。
+    current = candidate
     for _ in range(3):
-        added = []
-        for m in frontier:
-            ref_id = m.get("referenced_message_id")
-            ref = None
-            if ref_id and str(ref_id) in snapshot_by_id:
-                ref = snapshot_by_id[str(ref_id)]
-            elif isinstance(m.get("referenced_message"), dict):
-                ref = m["referenced_message"]
-            if ref and str(ref.get("id")) not in picked:
-                picked[str(ref.get("id"))] = ref
-                added.append(ref)
-        if not added:
-            break
-        frontier = added
+        ref_id = current.get("referenced_message_id")
+        ref = by_id.get(str(ref_id)) if ref_id else None
+        if ref is None and isinstance(
+                current.get("referenced_message"), dict):
+            ref = current["referenced_message"]
+            by_id[str(ref.get("id"))] = ref
+            channels.setdefault(
+                str(ref.get("channel_id")), []).append(ref)
+        if not ref or str(ref.get("id")) in picked and ref is not current:
+            # 既出の親でも連鎖は辿る。自己参照だけ止める。
+            if not ref or str(ref.get("id")) == str(current.get("id")):
+                break
+        picked[str(ref.get("id"))] = ref
+        for side in around(ref):
+            for msg in side:
+                picked[str(msg.get("id"))] = msg
+        current = ref
     ordered = sorted(picked.values(),
                      key=lambda m: (str(m.get("timestamp")),
                                     str(m.get("id"))))
-    return {
-        "candidate_id": str(candidate.get("id")),
-        "messages": ordered,
-        "message_ids": [str(m.get("id")) for m in ordered],
-    }
-
+    return {"candidate_id": str(candidate.get("id")),
+            "messages": ordered,
+            "message_ids": [str(m.get("id")) for m in ordered]}
 
 def cap_status_b2(counts, limits=None):
     """互換ラッパ: 上限式の正本は cap_accounting.cap_status_from_counts。"""
