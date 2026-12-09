@@ -699,6 +699,8 @@ def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
     "mention"          -- the bot is pinged (mentions_bot)
     "reply_to_bot"     -- a ping-less reply to one of the bot's posts
     "reply_to_note"    -- a reply to one of the bunshin's webhook notes
+    "pin_to_bot" / "pin_to_note" -- type-6 pin notification for
+                          the bot's post / a bunshin webhook note
     "reply_to_webhook" -- a reply to a Muse news/function webhook
                           post (note excluded; transfer required)
     Fetch-side flags are used when present; classification is also
@@ -723,6 +725,15 @@ def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
             if _refers_to_note(original, notes_channel_id,
                                notes_webhook_id):
                 to_note = True
+    if msg.get("message_type") == 6:
+        # Pin notifications are system messages, never human
+        # speech.  Only a pin of るる's own bot/note post is a
+        # dedicated response trigger; other pins stay excluded.
+        if to_bot:
+            return "pin_to_bot"
+        if to_note:
+            return "pin_to_note"
+        return None
     if msg.get("mentions_bot"):
         return "mention"
     if to_bot:
@@ -922,7 +933,14 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         # 1.1 Human extraction: Bot/webhook/self posts never become
         # candidates, including response-module candidates. A human
         # reply to a webhook passes here and is handled by kind.
-        if not _is_human_message(
+        # A type-6 pin of るる's own post is the sole system-message
+        # exception, and only as its dedicated response trigger.
+        pin_trigger = kind in ("pin_to_bot", "pin_to_note")
+        if pin_trigger:
+            if (msg.get("author_bot") or msg.get("webhook_id")
+                    or str(msg.get("author_id") or "") == bot_id):
+                continue
+        elif not _is_human_message(
                 msg, config.get("bot_application_id", "")):
             continue
         # 伝言受付 (dengon ack, 2026-12-08 08:33 JST): a relay-
@@ -963,6 +981,15 @@ def collect_candidates(snapshot, ledger, config, limits, now,
                         and max_start is not None
                         and ts < max_start):
             continue
+        if pin_trigger:
+            try:
+                pin_max_age = float(
+                    (config.get("response_module") or {}).get(
+                        "pin_max_age_minutes", 60))
+            except (TypeError, ValueError):
+                pin_max_age = 60
+            if ts < now - timedelta(minutes=pin_max_age):
+                continue
         if not (msg.get("content") or "").strip():
             # Random candidates still need text -- with one
             # exception (spec 2026-12-06 23:49 JST, あ〜る): an
@@ -984,7 +1011,7 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             # only; a random image candidate's eligibility is set
             # by the periodic age bands (or the recent diff),
             # never by this trigger backlog cutoff.
-            if (kind is not None
+            if (kind is not None and not pin_trigger
                     and empty_content_cutoff is not None
                     and ts < empty_content_cutoff):
                 continue
@@ -1322,6 +1349,14 @@ def decide(snapshot, ledger, config, now, rng, probability,
         target["component"] = "response"
         target["reply_to_bot"] = kind == "reply_to_bot"
         target["reply_to_note"] = kind == "reply_to_note"
+        if kind in ("pin_to_bot", "pin_to_note"):
+            target["pin_to_bot"] = kind == "pin_to_bot"
+            target["pin_to_note"] = kind == "pin_to_note"
+            target["pinned_message_id"] = (
+                str(chosen.get("referenced_message_id") or "")
+                or None)
+            target["pinner_id"] = str(chosen.get("author_id") or "")
+            target["pinner_name"] = chosen.get("author_name") or ""
         target["reply_to_webhook"] = bool(
             target.get("reply_to_webhook")
             or kind == "reply_to_webhook")
@@ -1475,6 +1510,8 @@ BRIEF_TARGET_KEYS = (
     "id", "channel_id", "channel_name", "author_id", "author_name",
     "author_bot", "timestamp", "mentions_bot", "reply_to_bot",
     "reply_to_note", "reply_to_webhook", "reply_to_news_webhook",
+    "message_type", "pin_to_bot", "pin_to_note",
+    "pinned_message_id", "pinner_id", "pinner_name",
     "referenced_webhook_id", "reply_ping",
     "referenced_message_id", "is_thread",
     "parent_id", "parent_name", "scope", "webhook_id", "component",
