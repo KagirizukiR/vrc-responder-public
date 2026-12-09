@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Recent/periodic/longterm decisions; no LLM text."""
 import argparse
 import hashlib
 import json
@@ -24,7 +23,6 @@ TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
                # 日記！転送先channel
                "forward_to_channel_id", "component")
 
-
 def _selection_proc(snapshot, ledger, config, mode):
     return subprocess.run(
         [sys.executable, SELECT,
@@ -35,12 +33,7 @@ def _selection_proc(snapshot, ledger, config, mode):
          "--brief"],
         capture_output=True, text=True)
 
-
-
-
 def run_selections(snapshot, ledger, config, modes):
-    """Modes parallel (recent unblocked); failure exits
-    before any decision write, as sequential did."""
     with ThreadPoolExecutor(max_workers=len(modes) + 1) as pool:
         futures = {mode: pool.submit(
             _selection_proc, snapshot, ledger, config, mode)
@@ -59,12 +52,9 @@ def run_selections(snapshot, ledger, config, modes):
         results[mode] = json.loads(proc.stdout)
     return results, broadcast_due
 
-
 GENERATOR_VERSION = "b2-2026-12-09"
 
-
 def _code_stamp():
-    """生成コードのバージョン印（public/privateドリフト機械検出）。"""
     digest = hashlib.sha256()
     for name in ("select_target.py", "third_structure.py",
                  "cap_accounting.py", "components.py",
@@ -77,9 +67,7 @@ def _code_stamp():
             "code_sha256": digest.hexdigest(),
             "generated_at": datetime.now(timezone.utc).isoformat()}
 
-
 def dengon_broadcast_due(snapshot, repo=REPO, now=None):
-    """みんな宛て伝言の期限を decision 生成時点で機械判定する。"""
     try:
         result = dengon.broadcast_due(
             repo, snapshot=snapshot, now=now)
@@ -88,7 +76,6 @@ def dengon_broadcast_due(snapshot, repo=REPO, now=None):
               file=sys.stderr)
         return []
     return result.get("due") or []
-
 
 def decision_record(snapshot, result, fallback_allowed=True,
                     dengon_due=None):
@@ -126,7 +113,6 @@ def decision_record(snapshot, result, fallback_allowed=True,
         "generator": _code_stamp(),
     }
 
-
 def write_decision(path, decision):
     text = json.dumps(decision, ensure_ascii=False, separators=(",", ":"),
                       sort_keys=True) + "\n"
@@ -147,13 +133,8 @@ def write_decision(path, decision):
               "/decision.json unchanged")
     print(json.dumps(decision, ensure_ascii=False))
 
-
 def record_nonhuman_rejections(snapshot_path, ledger_path,
                                config_path):
-    """B2人間抽出: 非人間を却下台帳へ記録する（範囲は裁量決定
-    2026-12-08 06:57 JST、components.nonhuman_rejection_ids）。
-    台帳ファイルへ追記のみ・重複なし。変更が無ければ書かない。
-    commit-back は workflow の git add が台帳を含む。"""
     try:
         with open(snapshot_path, encoding="utf-8") as fh:
             snapshot = json.load(fh)
@@ -182,11 +163,8 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
     print(f"rejected ledger: +{len(added)} non-human ids")
     return len(added)
 
-
-
 def queue_voice_greetings(snapshot_path, ledger_path, config_path,
                           repo=REPO, now=None):
-    """voice-log参加イベントを既存outboxへ挨拶として積む。"""
     try:
         with open(snapshot_path, encoding="utf-8") as fh:
             snapshot = json.load(fh)
@@ -249,7 +227,6 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
               f"({event['event_id']})")
     return queued
 
-
 def _record_greeting(repo, item, event, now):
     path = os.path.join(repo, "responder", "state",
                         "vocabulary_usage.json")
@@ -267,7 +244,6 @@ def _record_greeting(repo, item, event, now):
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(usage[-1000:], fh, ensure_ascii=False, separators=(",", ":"))
         fh.write("\n")
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -307,7 +283,6 @@ def main():
             dengon_due=(broadcast_due if mode == "recent"
                         else None)))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

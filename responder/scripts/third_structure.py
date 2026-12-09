@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""B2機械層: 台帳タグ・時間抽出・文脈ダイジェスト・復活判定。"""
 import re
 from datetime import datetime, timedelta, timezone
 
 API_LABELS = ("直近", "定期", "長期", "応答", "投稿")
-# B2「投稿」(候補なしフォールバックの自発投稿) と B1「ノート」
-# (ノートモジュールの発信) は別ラベル。混同しない。
 LABEL_BY_COMPONENT = {
     "recent": "直近", "periodic": "定期", "longterm": "長期",
     "response": "応答", "post": "投稿", "note": "ノート",
@@ -14,20 +11,13 @@ COMPONENT_BY_LABEL = {v: k for k, v in LABEL_BY_COMPONENT.items()}
 
 TAG_NAMES = ("再返信可", "再返信済", "ノート済", "再ノート可",
              "投稿済")
-# 統一タグ文法（書込みは append_tag の形式に一本化、読取りは
-# 旧表記を許容）: 全角コロン／括弧／区切り無し／「タグ」接頭辞
-# 無しの継続表記（, 再ノート可 1回yyyy/...）も読める。
 TAG_RE = re.compile(
     r"(?:タグ\s*[:：]?\s*)?[\[\(（]?"
     r"(再返信可|再返信済|ノート済|再ノート可|投稿済)[\]\)）]?\s*"
     r"(\d+)回\s*[:：/]?\s*"
     r"([0-9]{4}/[0-9]{2}/[0-9]{2}/[0-9]{2}:[0-9]{2}:[0-9]{2})")
 
-
 def tag_region(text):
-    """タグ解釈はヘッダ領域（冒頭のタグ/題名行ブロックと末尾の
-    タグ行ブロック）に限定する。本文中のタグ様文字列で判定が
-    汚染されないため。台帳のタグ文字列（1行）はそのまま全体。"""
     lines = (text or "").splitlines()
     if len(lines) <= 1:
         return text or ""
@@ -52,20 +42,16 @@ def tag_region(text):
             break
     return "\n".join(head + list(reversed(tail)))
 
-
 def parse_ts(value):
     if isinstance(value, datetime):
         return value
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
-
 def fmt_tag_time(dt):
     jst = timezone(timedelta(hours=9))
     return dt.astimezone(jst).strftime("%Y/%m/%d/%H:%M:%S")
 
-
 def parse_tags(text, header_only=False):
-    """Parse ledger tags. 不正な日時は落とさず読み飛ばす。"""
     if header_only:
         text = tag_region(text)
     out = []
@@ -77,30 +63,19 @@ def parse_tags(text, header_only=False):
         out.append({"name": name, "count": int(count), "at": when})
     return out
 
-
 def tag_count(tags, name):
     counts = [t["count"] for t in tags if t["name"] == name]
     return max(counts) if counts else 0
 
-
 def re_replyable(ledger, message_id):
-    """再返信可 count > 再返信済 count なら再返信を許可する共通判定。
-
-    claim / 投稿 / 上限の重複判定はすべてこれを使う。"""
     rec = ledger_records(ledger)
     tags = parse_tags(rec["tags"].get(str(message_id), ""))
     return tag_count(tags, "再返信可") > tag_count(tags, "再返信済")
 
-
 def note_eligible_tags(tags):
-    """ノート済 count > 再ノート可 count のときだけ使用不可。"""
     return tag_count(tags, "ノート済") <= tag_count(tags, "再ノート可")
 
-
 def append_tag(text, name, now):
-    """Append タグ:<name> N回:yyyy/mm/dd/hh:mm:ss, counting up.
-
-    書込み形式はこの形に統一。タグ名はホワイトリストのみ。"""
     if name not in TAG_NAMES:
         raise ValueError("unknown tag name: " + str(name))
     existing = [t for t in parse_tags(text) if t["name"] == name]
@@ -108,9 +83,7 @@ def append_tag(text, name, now):
     sep = ", " if (text or "").strip() else ""
     return f"{text or ''}{sep}タグ:{name} {count}回:{fmt_tag_time(now)}"
 
-
 def ledger_records(ledger):
-    """Tag records keyed by message/file id from the ledger."""
     ledger = ledger if isinstance(ledger, dict) else {}
     return {
         "tags": {str(k): str(v) for k, v in
@@ -124,14 +97,7 @@ def ledger_records(ledger):
         "noted": {str(x) for x in ledger.get("noted_message_ids", [])},
     }
 
-
 def ledger_excluded_ids_b2(ledger, excluded_ids=None):
-    """高速照合: 台帳照合コンポーネント 1.1-1.3.
-
-    却下台帳 -> drop. 返信済台帳 -> drop unless タグ:再返信可
-    (without a later 再返信済 of same/higher count). ノート済 ->
-    drop unless タグ:再ノート可. Failed stays dropped.
-    """
     rec = ledger_records(ledger)
     # 成功投稿がある target は failed より成功を優先する
     # （replied/failed 重複時に failed で再返信可まで潰さない）。
@@ -154,15 +120,7 @@ def ledger_excluded_ids_b2(ledger, excluded_ids=None):
                      parse_tags(rec["tags"].get(m, "")))}
     return excluded
 
-
 def time_pool(candidates, label, now):
-    """時間抽出コンポーネント. candidates=[(ts,msg)] random only.
-
-    直近: within 1h, newest first; if none, widen to 3h.
-    定期: bands 3/6/12/24/72-168h in order (youngest non-empty).
-    長期: stages 1週間/1カ月/3カ月/6カ月/1年/3年/5年/10年.
-    Returns (pool_messages, stage_hours).
-    """
     now = parse_ts(now)
     aged = []
     for ts, msg in candidates or []:
@@ -197,7 +155,6 @@ def time_pool(candidates, label, now):
         return [], edges[0]
     return [], None
 
-
 def _similar(a, b):
     ta = re.sub(r"\s+", "", (a or "").lower())
     tb = re.sub(r"\s+", "", (b or "").lower())
@@ -208,9 +165,7 @@ def _similar(a, b):
     short, long = sorted((ta, tb), key=len)
     return len(short) >= 4 and short in long
 
-
 def build_digest(snapshot_by_id, candidate):
-    """選出前後・類似拡張・リプライ連鎖を時系列ダイジェスト化。"""
     by_id = {str(k): v for k, v in (snapshot_by_id or {}).items()}
     by_id[str(candidate.get("id"))] = candidate
     channels = {}
@@ -288,13 +243,10 @@ def build_digest(snapshot_by_id, candidate):
             "message_ids": [str(m.get("id")) for m in ordered]}
 
 def cap_status_b2(counts, limits=None):
-    """互換ラッパ: 上限式の正本は cap_accounting.cap_status_from_counts。"""
     import cap_accounting
     return cap_accounting.cap_status_from_counts(counts, limits)
 
-
 def revival_candidates(ledger, now, min_age_days=7, limit=20):
-    """返信済復活候補: >7d, oldest first, daily cap (queue繰越)."""
     import hashlib
     now, rec, latest = parse_ts(now), ledger_records(ledger), {}
     for post in (ledger or {}).get("posts", []):
@@ -325,9 +277,7 @@ def revival_candidates(ledger, now, min_age_days=7, limit=20):
     out.sort(key=lambda c: (c["replied_at"], c["id"]))
     return out if limit is None else out[:limit]
 
-
 def post_file_eligible(tag_text, now, min_age_days=7):
-    """投稿 Decision: タグ:投稿済 files only if >7d since last tag."""
     tags = [t for t in parse_tags(tag_text, header_only=True)
             if t["name"] == "投稿済"]
     if not tags:

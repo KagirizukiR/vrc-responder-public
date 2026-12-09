@@ -69,7 +69,6 @@ _NOTIFY_RE = re.compile(
     r"(?: / 通知キー: (?P<notification_key>\S+))?"
     r"(?: / 対象: (?P<audience>.+))?$")
 
-
 def _clean(value, field, limit, required=True):
     if value is None:
         value = ""
@@ -83,7 +82,6 @@ def _clean(value, field, limit, required=True):
         raise ValueError(
             field + " must be at most %d characters" % limit)
     return value
-
 
 def _moment(now):
     if now:
@@ -117,7 +115,6 @@ _TIME_EXPR_RE = re.compile(
     r"\d{1,2}(?:時(?:\d{1,2}分|半)?|:\d{2})"
     r"|今から|今すぐ|すぐ)")
 
-
 def _number(text):
     text = str(text or "").strip()
     if text.isdigit():
@@ -133,7 +130,6 @@ def _number(text):
                 + _KANJI_NUM.get(text[2], 0))
     raise ValueError("bad number: " + text)
 
-
 def _relative_delta(text):
     text = re.sub(r"\s+", "", str(text or ""))
     if "半時間" in text:
@@ -148,9 +144,7 @@ def _relative_delta(text):
         hours=_number(hours.group(1)) if hours else 0,
         minutes=_number(minutes.group(1)) if minutes else 0)
 
-
 def _parse_time_expr(text, now, base_date=None):
-    """Parse one Japanese time expression without guessing."""
     raw = _clean(text, "reminder_time", 200, required=False)
     if not raw:
         return {"ok": False, "reason": "missing"}
@@ -243,7 +237,6 @@ def _parse_time_expr(text, now, base_date=None):
             "explicit_meridiem": explicit_meridiem,
             "bare_hour": int(clock.group(2)), "text": raw}
 
-
 def _window_clarification(reason):
     questions = {
         "missing": "リマインドの開始と終了を教えて？",
@@ -261,10 +254,8 @@ def _window_clarification(reason):
     }
     return questions.get(reason, questions["missing"])
 
-
 def parse_reminder_window(start_text="", end_text="",
                           window_text="", now=None):
-    """Resolve a reminder window from the requester's wording."""
     moment = _moment(now)
     start_text = _clean(start_text, "reminder_start", 500,
                         required=False)
@@ -379,7 +370,6 @@ def parse_reminder_window(start_text="", end_text="",
         "start_text": start_text, "end_text": end_text,
     }
 
-
 def _format_window(start, end):
     def fmt(value):
         item = _moment(value)
@@ -387,9 +377,7 @@ def _format_window(start, end):
             item.month, item.day, item.hour, item.minute)
     return fmt(start) + "から" + fmt(end) + "まで"
 
-
 def crew_aliases(repo):
-    """slug -> set of exact names from permanent crew profiles."""
     permanent = os.path.join(repo, "responder", "permanent")
     out = {}
     if not os.path.isdir(permanent):
@@ -416,9 +404,7 @@ def crew_aliases(repo):
         out[slug] = aliases
     return out
 
-
 def resolve_recipient(repo, name):
-    """Resolve an addressee name to a crew slug by exact match."""
     name = _clean(name, "recipient", 100)
     hits = [slug for slug, aliases in crew_aliases(repo).items()
             if any(name.lower() == alias.lower()
@@ -428,7 +414,6 @@ def resolve_recipient(repo, name):
         "ambiguous": len(hits) > 1,
         "candidates": hits,
     }
-
 
 def _dengon_files(repo):
     files = []
@@ -443,9 +428,7 @@ def _dengon_files(repo):
                     "responder", store, DENGON_COMPONENT, name)))
     return files
 
-
 def _scan(repo):
-    """All relay entries and delivered IDs across both stores."""
     entries = []
     delivered_ids = set()
     notifications = {}
@@ -485,7 +468,6 @@ def _scan(repo):
         items.sort(key=lambda item: item["count"])
     return entries, delivered_ids, notifications
 
-
 def _append_line(repo, day, line):
     rel = os.path.join(
         "responder", "knowledge", DENGON_COMPONENT,
@@ -506,10 +488,7 @@ def _append_line(repo, day, line):
         fh.write(body)
     return rel.replace(os.sep, "/")
 
-
 def _ack_fields(unique, recipient, content, start="", end=""):
-    """Mechanical ack only for a unique addressee (+ parsed time,
-    which callers guarantee by reaching here); else LLM phrases."""
     if not unique:
         return {"ack_text": "", "ack_mechanical": False}
     if start and end:
@@ -520,7 +499,6 @@ def _ack_fields(unique, recipient, content, start="", end=""):
         text = "了解、%s宛てに「%s」って伝えるね" % (recipient, content)
     return {"ack_text": text, "ack_mechanical": True}
 
-
 def record(repo, recipient, sender, content, recipient_id="",
            sender_id="", source_message_id="", component="",
            broadcast=False,
@@ -530,7 +508,6 @@ def record(repo, recipient, sender, content, recipient_id="",
            reminder_start="", reminder_end="",
            reminder_window="", vc_reminder=False,
            now=None):
-    """Save a relay into the knowledge 伝言 component."""
     recipient = _clean(recipient, "recipient", 100)
     sender = _clean(sender, "sender", 100)
     content = _clean(content, "content", 1000)
@@ -687,9 +664,7 @@ def record(repo, recipient, sender, content, recipient_id="",
         "publish_paths": [rel],
     }
 
-
 def pending(repo, author, author_id=""):
-    """Undelivered relays addressed to this author."""
     author = _clean(author, "author", 100)
     author_id = _clean(author_id, "author_id", 30, required=False)
     author_slug = resolve_recipient(repo, author)["matched"] or ""
@@ -718,9 +693,7 @@ def pending(repo, author, author_id=""):
         })
     return {"author": author, "count": len(out), "pending": out}
 
-
 def delivered(repo, relay_id, delivered_to="", now=None):
-    """Mark a relay delivered so it is never passed on twice."""
     relay_id = _clean(relay_id, "id", 30)
     delivered_to = _clean(delivered_to, "delivered_to", 100,
                           required=False)
@@ -759,7 +732,6 @@ def _parse_moment(value):
     except (TypeError, ValueError):
         return None
 
-
 def _latest_snapshot(repo, snapshot=""):
     if snapshot:
         path = snapshot
@@ -772,7 +744,6 @@ def _latest_snapshot(repo, snapshot=""):
     names = [name for name in os.listdir(inbox)
              if name.startswith("snapshot-") and name.endswith(".json")]
     return os.path.join(inbox, sorted(names)[-1]) if names else ""
-
 
 def _embed_text(message):
     parts = []
@@ -791,9 +762,7 @@ def _embed_text(message):
                 parts.append(str(field.get("value") or ""))
     return "\n".join(part for part in parts if part)
 
-
 def broadcast_audience(repo, snapshot="", now=None):
-    """People visible recently today in chat and/or VC join logs."""
     moment = _moment(now)
     path = _latest_snapshot(repo, snapshot)
     text_people = {}
@@ -872,8 +841,6 @@ def broadcast_audience(repo, snapshot="", now=None):
         "participants": list(participants.values()),
     }
 
-
-
 def _snapshot_data(repo, snapshot=""):
     path = _latest_snapshot(repo, snapshot)
     if not path:
@@ -883,7 +850,6 @@ def _snapshot_data(repo, snapshot=""):
             return path, json.load(fh)
     except (OSError, ValueError):
         return path, {}
-
 
 def _voice_config(repo):
     try:
@@ -904,9 +870,7 @@ def _voice_config(repo):
             cfg.get("target_channel_id") or VC_TEXT_CHANNEL_ID),
     }
 
-
 def _voice_events(repo, data, moment):
-    """Target-VC join/leave events from voice-log embeds."""
     cfg = _voice_config(repo)
     participants = data.get("voice_participants") or {}
     authors = {}
@@ -976,10 +940,8 @@ def _voice_events(repo, data, moment):
         e["at"], e["message_id"], e["embed_index"]))
     return events
 
-
 def _active_voice_sessions(repo, data, moment, notifications,
                            entry):
-    """Current target-VC sessions, incl. marker-backed ones."""
     events = _voice_events(repo, data, moment)
     active = {}
     last_leave = {}
@@ -1024,10 +986,7 @@ def _active_voice_sessions(repo, data, moment, notifications,
         }
     return active
 
-
-
 def _zatsudan_latest_is_same(repo, entry, data, slot):
-    """Latest ざつだん！ message is this relay's reminder?"""
     messages = [
         m for m in data.get("messages") or []
         if isinstance(m, dict)
@@ -1063,7 +1022,6 @@ def _zatsudan_latest_is_same(repo, entry, data, slot):
             and entry["content"] and entry["content"] in content):
         return latest
     return None
-
 
 def _record_zatsudan_skip(repo, entry, slot, latest, moment,
                           notices):
@@ -1266,7 +1224,6 @@ def _vc_reminder_due(repo, entry, data, snapshot_path, moment,
     return due, skipped
 
 def broadcast_due(repo, snapshot="", now=None):
-    """Broadcast relays whose initial/reminder notice is due."""
     moment = _moment(now)
     audience = broadcast_audience(repo, snapshot=snapshot, now=moment)
     snapshot_path, snapshot_data = _snapshot_data(repo, snapshot)
@@ -1340,12 +1297,10 @@ def broadcast_due(repo, snapshot="", now=None):
     return {"count": len(due), "due": due,
             "skipped": skipped, "audience": audience}
 
-
 def broadcast_notified(repo, relay_id, channel_id="", audience="",
                        participant_id="", session_id="",
                        session_kind="", joined_at="",
                        notification_key="", now=None):
-    """Record one initial/reminder broadcast notification."""
     relay_id = _clean(relay_id, "id", 30)
     channel_id = _clean(channel_id, "channel_id", 30,
                         required=False)
@@ -1480,8 +1435,6 @@ def broadcast_notified(repo, relay_id, channel_id="", audience="",
         "publish_paths": [rel],
     }
 
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1567,7 +1520,6 @@ def main(argv=None):
     print(json.dumps({"ok": True, "output": result},
                      ensure_ascii=False))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

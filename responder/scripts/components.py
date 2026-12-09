@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Reusable mechanical components for the bunshin responder.
-
-Pure by default (no file/network/credential access); stateful
-adapters live in component_api.py. metadata_projection is the 1.1
-boundary: results carry no message bodies. Existing scripts
-delegate here instead of keeping private copies of a rule.
-"""
 
 import os
 import random
@@ -14,23 +7,17 @@ import sys
 from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-
 API_VERSION = 1
 
-
 def parse_ts(value):
-    """Parse an ISO-8601 timestamp, accepting Discord's ``Z`` suffix."""
     if isinstance(value, datetime):
         return value
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
-
 def _message_id(message):
     return str((message or {}).get("id") or "")
 
-
 def metadata_projection(message, keys=None):
-    """1.1 metadata extraction: return metadata, never message text."""
     msg = message if isinstance(message, dict) else {}
     forbidden = {"content", "referenced_message"}
     if keys is None:
@@ -43,9 +30,7 @@ def metadata_projection(message, keys=None):
         if key in msg and key not in forbidden
     }
 
-
 def is_human_message(message, bot_application_id=""):
-    """1.21 human extraction."""
     msg = message if isinstance(message, dict) else {}
     if msg.get("author_bot") or msg.get("webhook_id"):
         return False
@@ -54,31 +39,14 @@ def is_human_message(message, bot_application_id=""):
         return False
     return str(msg.get("author_id")) != str(bot_application_id or "")
 
-
 def human_extract(messages, bot_application_id=""):
-    """Return only human-authored messages, preserving input order."""
     return [
         msg for msg in (messages or [])
         if is_human_message(msg, bot_application_id)
     ]
 
-
 def nonhuman_rejection_ids(messages, bot_application_id="",
                            target_channel_ids=None):
-    """Ids human extraction drops that go to the 却下台帳 (B2).
-
-    Scope decided 2026-12-08 06:57 JST (あ〜る delegated the range):
-    record other bots' ordinary posts (author_bot, no webhook_id,
-    type 0/19) in the configured target channels.  Excluded to keep
-    the ledger from bloating: the bunshin's own posts (already in
-    the replied ledger), webhook posts (news/note/fortune traffic,
-    high volume, never candidates by construction) and Discord
-    system messages (pin/join notifications; not speech).  What
-    remains is exactly the non-human speech that human extraction
-    judged and dropped, so the rejection ledger stays meaningful
-    and near-zero growth (0 such messages in the 2026-12-08
-    snapshot's target channels).
-    """
     targets = ({str(c) for c in target_channel_ids}
                if target_channel_ids is not None else None)
     out = []
@@ -100,13 +68,7 @@ def nonhuman_rejection_ids(messages, bot_application_id="",
         out.append(str(msg["id"]))
     return out
 
-
 def has_required_role(message, required_role_id):
-    """1.22 role extraction for one random candidate.
-
-    Missing ``author_roles`` is fail-closed.  Response triggers are
-    exempt and therefore must not be passed through this filter.
-    """
     if not required_role_id:
         return True
     msg = message if isinstance(message, dict) else {}
@@ -117,9 +79,7 @@ def has_required_role(message, required_role_id):
         return roles
     return str(required_role_id) in {str(r) for r in roles or []}
 
-
 def role_extract(messages, required_role_id, exempt_ids=None):
-    """Return role holders plus explicitly exempt message ids."""
     exempt = {str(x) for x in (exempt_ids or [])}
     return [
         msg for msg in (messages or [])
@@ -127,9 +87,7 @@ def role_extract(messages, required_role_id, exempt_ids=None):
         or has_required_role(msg, required_role_id)
     ]
 
-
 def ledger_excluded_ids(ledger, excluded_ids=None):
-    """B2 台帳照合: 却下/返信済/ノート済 with tag exceptions."""
     try:
         import third_structure
     except ImportError:
@@ -142,9 +100,7 @@ def ledger_excluded_ids(ledger, excluded_ids=None):
         )
     return third_structure.ledger_excluded_ids_b2(ledger, excluded_ids)
 
-
 def ledger_filter(messages, ledger, excluded_ids=None):
-    """Split messages into (kept, excluded) by the ledger rule."""
     excluded = ledger_excluded_ids(ledger, excluded_ids)
     kept, dropped = [], []
     for msg in messages or []:
@@ -154,9 +110,7 @@ def ledger_filter(messages, ledger, excluded_ids=None):
             kept.append(msg)
     return kept, dropped
 
-
 def recent_pool(candidates, window_hours, now):
-    """Recent-component pool."""
     try:
         window = float(window_hours)
     except (TypeError, ValueError):
@@ -170,9 +124,7 @@ def recent_pool(candidates, window_hours, now):
     pool.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
     return [msg for _ts, msg in pool]
 
-
 def _band_pool(candidates, edges, now, closed_end):
-    """Youngest non-empty age band/stage, oldest-first within it."""
     edges = [float(edge) for edge in (edges or [])]
     if len(edges) < (2 if closed_end else 1):
         return None
@@ -195,36 +147,25 @@ def _band_pool(candidates, edges, now, closed_end):
     edge = edges[band + 1] if closed_end else edges[band]
     return (int(edge) if edge.is_integer() else edge), queue
 
-
 def periodic_band_pool(candidates, edges, now):
-    """Periodic pool: youngest non-empty band in [edges[0], edges[-1])."""
     return _band_pool(candidates, edges, now, closed_end=True)
 
-
 def longterm_band_pool(candidates, edges, now):
-    """Long-term pool: youngest non-empty stage from edges[0] up
-    (default [168,720,2160,4320,8760]h = 1週間/1カ月/3カ月/6カ月/1年)."""
     return _band_pool(candidates, edges, now, closed_end=False)
 
-
 def home_channel_id(message):
-    """Configured home channel: parent for threads, itself otherwise."""
     msg = message if isinstance(message, dict) else {}
     return str(
         msg.get("parent_id") if msg.get("is_thread")
         else msg.get("channel_id") or "")
 
-
 def channel_kind(message, config_by_id):
-    """Classify an actual posting channel as ``text`` or ``voice``."""
     configured = (config_by_id or {}).get(home_channel_id(message)) or {}
     return "voice" if str(configured.get("kind") or "text") == "voice" \
         else "text"
 
-
 def consecutive_channel_states(snapshot, config, limits, now, bot_id,
                                ignore_message_ids=None):
-    """11. consecutive-reply state per actual channel (metadata only)."""
     config = config or {}
     limits = limits or {}
     now = parse_ts(now)
@@ -279,28 +220,20 @@ def consecutive_channel_states(snapshot, config, limits, now, bot_id,
         }
     return states
 
-
 def random_gate(rng, probability):
-    """2. random gate.  Consumes exactly one ``rng.random()`` call."""
     return rng.random() < float(probability)
 
-
 def random_gate_choice(rng, pool, probability):
-    """2. random component: gate, then uniform choice if it passes."""
     if not random_gate(rng, probability):
         return False, None
     if not pool:
         return True, None
     return True, rng.choice(pool)
 
-
 def seeded_random(seed=None):
-    """Create the RNG used by JSON-facing component calls."""
     return random.Random(seed)
 
-
 def random_gate_choices(rng, pool, probability, count=1):
-    """2. random component, multi-target form."""
     if not random_gate(rng, probability):
         return False, []
     pool = list(pool or [])
@@ -315,9 +248,7 @@ def random_gate_choices(rng, pool, probability, count=1):
         return True, [rng.choice(pool)]
     return True, rng.sample(pool, count)
 
-
 _VOICE_ID_RE = re.compile(r"(\d{5,})")
-
 
 def _voice_event_time(embed, message):
     stamp = (embed or {}).get("timestamp") or \
@@ -327,19 +258,8 @@ def _voice_event_time(embed, message):
     except (TypeError, ValueError):
         return None
 
-
 def voice_join_events(snapshot, config, ledger, now,
                       queued_participant_ids=None):
-    """VC参加挨拶の対象イベントを機械判定する。
-
-    Carl-bot voice-log の実形式（2026-12-08確認）:
-    joined は description ``**name** joined #channel``、changed は
-    ``**Before:** ... / **+After:** #channel``、参加者IDは footer
-    ``ID: ...``、名前は embed author。対象VCへの参加・移動だけを
-    返し、退出・他VC・bot・古いイベント・台帳済み・クールダウン中
-    は返さない。参加者のbot判定がsnapshotで解決できない場合は
-    botへ挨拶しないため fail-closed。
-    """
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     config = config if isinstance(config, dict) else {}
     cfg = config.get("voice_greeting") or {}
@@ -441,9 +361,7 @@ def voice_join_events(snapshot, config, ledger, now,
             })
     return events
 
-
 def voice_greeting_text(event):
-    """るる口調のVC参加挨拶（決定的に言い回しを変える）。"""
     name = str((event or {}).get("participant_name") or "みんな")
     variants = (
         f"{name}、いらっしゃい！るるだよ、よろしくね",

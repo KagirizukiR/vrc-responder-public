@@ -1,41 +1,19 @@
 #!/usr/bin/env python3
-"""Shared hourly-cap accounting (canonical; post_reply + select_target).
-
-Caps apply only to random replies, counting and blocking alike:
-recent+post 30/h, periodic+longterm 20/h, combined 50/h
-(config limits.*_max_posts_per_hour). Attribution is ledger
-post "component"; legacy unattributed random posts are periodic.
-Mentions, response, transfers, reactions, pin/VC-greeting exempt
-posts, failsafe resends, unposted and failed items consume 0 and
-are never cap-blocked. Cooldown is abolished (cooldown_minutes=0;
-checks run only when >0).
-
-A post consumes 1 only if a random reply delivered normally
-exactly once, judged from ledger "posts" (kind="reply" only).
-If a target has >=2 reply records (duplicate incident), ALL its
-posts consume 0; new_incidents() shapes records for the writer
-to persist in duplicate_incidents (this module writes nothing).
-Missing "reason" is treated as random-side."""
 
 from datetime import datetime, timedelta
 
 CAP_WINDOW = timedelta(minutes=60)
 
-
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
-
 EXEMPT_KINDS = ("pin", "vc_greeting")
 
-
 def is_exempt_post(post):
-    """ピン反応・VC挨拶はcapにも連続数にも含めない。"""
     return bool(
         post.get("cap_exempt") or post.get("consecutive_exempt")
         or post.get("exempt_kind") in EXEMPT_KINDS
         or post.get("vc_participant_id"))
-
 
 def consecutive_exempt_bot_message_ids(ledger):
     return {
@@ -43,9 +21,7 @@ def consecutive_exempt_bot_message_ids(ledger):
         for post in (ledger or {}).get("posts", [])
         if is_exempt_post(post) and post.get("bot_message_id")}
 
-
 def duplicate_targets(ledger):
-    """Target ids with two or more post records in the ledger."""
     counts = {}
     for post in ledger.get("posts", []):
         if post.get("kind", "reply") != "reply":
@@ -55,10 +31,7 @@ def duplicate_targets(ledger):
             counts[target] = counts.get(target, 0) + 1
     return {t for t, n in counts.items() if n >= 2}
 
-
 def new_incidents(ledger, now):
-    """Duplicate incidents present in the posts but not yet recorded
-    in ledger["duplicate_incidents"], shaped for appending there."""
     recorded = {
         str(i.get("target_message_id", ""))
         for i in ledger.get("duplicate_incidents", [])
@@ -90,12 +63,7 @@ def new_incidents(ledger, now):
         })
     return incidents
 
-
 def counted_random_posts(ledger):
-    """Ledger post records that consume from the hourly cap and
-    start the cooldown clock: random replies delivered normally,
-    exactly once. Mentions, resends, and every post belonging to a
-    duplicate-incident target are excluded."""
     dup = duplicate_targets(ledger)
     # 再返信可で許可された2回目の投稿は重複事故ではない。
     try:
@@ -120,16 +88,12 @@ def counted_random_posts(ledger):
         counted.append(post)
     return counted
 
-
 def post_component(post):
-    """Cap attribution for a counted random post."""
     component = post.get("component")
     return component if component in ("recent", "longterm", "post") \
         else "periodic"
 
-
 def random_posts_last_hour_by_component(ledger, now):
-    """Counted random posts in the last hour, split by component."""
     cutoff = now - CAP_WINDOW
     counts = {"recent": 0, "periodic": 0, "longterm": 0, "post": 0, "total": 0}
     for post in counted_random_posts(ledger):
@@ -144,10 +108,7 @@ def random_posts_last_hour_by_component(ledger, now):
         counts["total"] += 1
     return counts
 
-
 def last_counted_random_time(ledger):
-    """Latest posted_at among counted random posts (cooldown clock),
-    or None."""
     latest = None
     for post in counted_random_posts(ledger):
         try:
@@ -158,12 +119,7 @@ def last_counted_random_time(ledger):
             latest = ts
     return latest
 
-
 def cap_status_from_counts(counts, limits=None):
-    """上限式の正本（2026-12-08 10:33 JST あ〜る変更）:
-    直近+投稿<=30/h、定期+長期<=20/h。合算安全上限は
-    30+20=50/h に整合させた（旧40/hのままだと合算が先に
-    効いて群上限が実質無効になるため）。応答制限なし。"""
     limits = limits or {}
     c = counts or {}
     rp = limits.get("recent_post_max_per_hour", 30)
@@ -191,7 +147,6 @@ def cap_status_from_counts(counts, limits=None):
         or total >= combined,
         "response_blocked": False,
     }
-
 
 def cap_status_b2(ledger, now, limits=None):
     counts = random_posts_last_hour_by_component(ledger, now)

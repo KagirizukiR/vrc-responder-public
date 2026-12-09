@@ -1,47 +1,4 @@
 #!/usr/bin/env python3
-"""Choose reply targets from a snapshot (pure; no network/credentials).
-Response/mention: 1 immediate. Random: up to 3/wake. Worker writes
-reply text and queues it via make_outbox.py. Targets/IDs/limits:
-responder/config.json (defaults in DEFAULT_LIMITS).
-
-- Random only in configured target channels (forum threads inherit
-  parent), human authors holding required role; missing role data
-  is fail-closed. Bot/webhook/system posts are never random targets.
-  日記！ replies forward to ざつだん！ with target URL (never in
-  place), count for ledger/caps and destination consecutive limit.
-- Mention-class (ping, reply_to_bot, reply_to_note,
-  reply_to_webhook) is collected from any readable channel/thread,
-  bypasses role/cap/consecutive limits. News/function webhook
-  replies also require a ざつだん！ transfer notice unless
-  content-less (then in-place only, no forward fallback).
-- Ledger replied/failed ids are never re-chosen; a new human reply
-  to a bot post is a new id (chains allowed). Reply context comes
-  from embedded/fetched referenced_message or same-snapshot lookup.
-- Recent: random candidates <3h, ledger-unreplied, up to 3/wake.
-  Periodic: age bands [3,6,12,24,72,168]h, youngest non-empty
-  band only, oldest first. Longterm: stages from
-  [168,720,2160,4320,8760,26280,43800,87600]h, youngest non-empty
-  stage, oldest first; stricter judgement is worker-side.
-- Caps (cap_accounting.py is canonical): recent+post 30/h,
-  periodic+longterm 20/h, combined 50/h, random only. Cooldown
-  is abolished (cooldown_minutes=0; check runs only if >0).
-  random_probability defaults 1.0.
-- Image attachments make empty-text messages candidates; target
-  carries descriptors. Reaction-only is allowed, at most once per
-  message, consumes no cap. Emoji: unicode or guild "name:id".
-- Text channels (per thread for forums): random excluded while
-  trailing bot posts >=2; voice channel unrestricted; mentions
-  exempt. Diary candidates use destination channel state.
-- Two-stage reading: snapshot_scan index is metadata-only, detail
-  returns full text/context for one id; collect_candidates() is
-  shared so index and decision cannot drift. --brief strips all
-  message text (target metadata + referenced id/resolved only).
-
-Usage: select_target.py --snapshot S --ledger L [--config C]
-  [--now ISO] [--seed N] [--random-probability P] [--brief]
-  [--selection-mode recent|periodic|longterm]
-Prints JSON {decision, reason, mention_kind, stage_hours, target,
-context}; target/context may be null."""
 
 import argparse
 import importlib.util
@@ -52,9 +9,7 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 
-
 def _load_cap_accounting():
-    """Load the shared cap-accounting module from the repo checkout."""
     sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "cap_accounting.py")
     if os.path.exists(sibling):
@@ -71,12 +26,9 @@ def _load_cap_accounting():
     spec.loader.exec_module(module)
     return module
 
-
 cap_accounting = _load_cap_accounting()
 
-
 def _load_components():
-    """Load the shared mechanical component layer."""
     sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "components.py")
     if os.path.exists(sibling):
@@ -91,7 +43,6 @@ def _load_components():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
 
 components = _load_components()
 try:
@@ -199,37 +150,28 @@ DENGON_PATTERN = re.compile(
     "|".join("(?:%s)" % pat.pattern
              for pat in DENGON_FLAGS.values()))
 
-
 def dengon_flags(msg):
-    """Mechanical dengon flag ids hit by a message (content only)."""
     content = (msg.get("content") if isinstance(msg, dict)
                else msg) or ""
     return [flag for flag, pat in DENGON_FLAGS.items()
             if pat.search(content)]
 
-
 def is_dengon_candidate(msg):
-    """Mechanical relay-request look-alike test (content only)."""
     return bool(dengon_flags(msg))
-
 
 def parse_ts(value):
     return components.parse_ts(value)
 
-
 def load_json(path):
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
-
 
 CONTENT_METADATA_KEYS = (
     "attachment_count", "embed_count", "sticker_count",
     "has_poll", "component_count",
 )
 
-
 def content_metadata(msg):
-    """Non-text payload counts/flags, defaulting old snapshots to 0."""
     msg = msg if isinstance(msg, dict) else {}
     return {
         "attachment_count": int(msg.get("attachment_count") or 0),
@@ -239,7 +181,6 @@ def content_metadata(msg):
         "component_count": int(msg.get("component_count") or 0),
     }
 
-
 def has_non_text_content(msg):
     meta = content_metadata(msg)
     return bool(
@@ -247,13 +188,10 @@ def has_non_text_content(msg):
         or meta["sticker_count"] or meta["has_poll"]
         or meta["component_count"])
 
-
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp",
                     ".bmp", ".avif")
 
-
 def image_attachments(msg):
-    """Image attachments of a message."""
     msg = msg if isinstance(msg, dict) else {}
     out = []
     for att in msg.get("attachments") or []:
@@ -266,19 +204,14 @@ def image_attachments(msg):
             out.append(att)
     return out
 
-
 def has_image_attachment(msg):
     return bool(image_attachments(msg))
 
-
 def is_content_less(msg):
-    """No text and no non-text payload (あ〜る 2026-12-06 12:22)."""
     return (not (msg.get("content") or "").strip()
             and not has_non_text_content(msg))
 
-
 def build_context(snapshot_by_id, msg):
-    """Return the reply context for a target message, or None."""
     ref = msg.get("referenced_message")
     if isinstance(ref, dict) and (
             (ref.get("content") or "").strip()
@@ -314,9 +247,7 @@ def build_context(snapshot_by_id, msg):
         "timestamp": original.get("timestamp") or "",
     }}
 
-
 def with_context(snapshot_by_id, msg):
-    """Copy a target message and attach its referenced message."""
     target = dict(msg)
     target.update(content_metadata(msg))
     ctx = build_context(snapshot_by_id, msg)
@@ -324,13 +255,7 @@ def with_context(snapshot_by_id, msg):
         target["referenced_message"] = ctx["referenced_message"]
     return target, ctx
 
-
 def _refers_to_note(ref, notes_channel_id, notes_webhook_id):
-    """True if a referenced-message dict is one of the bunshin's webhook
-    notes (that channel AND that webhook; deliberately narrow, see the
-    docstring's 2026-12-06 03:27 bullet). Works both for an embedded
-    referenced_message and for a full message found in the snapshot --
-    both carry channel_id + webhook_id."""
     return bool(
         notes_channel_id and notes_webhook_id
         and isinstance(ref, dict)
@@ -339,9 +264,7 @@ def _refers_to_note(ref, notes_channel_id, notes_webhook_id):
         and str(ref["webhook_id"]) == notes_webhook_id
     )
 
-
 def _is_news_webhook_reply(msg, ref, news_webhook_channel_ids):
-    """True for a reply to a Muse news/function webhook post."""
     if msg.get("reply_to_note"):
         return False
     if msg.get("reply_to_news_webhook"):
@@ -359,22 +282,8 @@ def _is_news_webhook_reply(msg, ref, news_webhook_channel_ids):
     ids = {str(x) for x in (news_webhook_channel_ids or [])}
     return channel_id in ids
 
-
 def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
                  notes_webhook_id, news_webhook_channel_ids=None):
-    """Classify a message as response/mention-class, or None.
-
-    "mention"          -- the bot is pinged (mentions_bot)
-    "reply_to_bot"     -- a ping-less reply to one of the bot's posts
-    "reply_to_note"    -- a reply to one of the bunshin's webhook notes
-    "pin_to_bot" / "pin_to_note" -- type-6 pin notification for
-                          the bot's post / a bunshin webhook note
-    "reply_to_webhook" -- a reply to a Muse news/function webhook
-                          post (note excluded; transfer required)
-    Fetch-side flags are used when present; classification is also
-    derived from the embedded referenced_message or a same-snapshot
-    original, so older snapshots still classify where possible.
-    """
     to_bot = bool(msg.get("reply_to_bot"))
     to_note = bool(msg.get("reply_to_note"))
     ref = msg.get("referenced_message")
@@ -411,38 +320,23 @@ def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
         return "reply_to_webhook"
     return None
 
-
 def _home_channel_id(msg):
-    """The configured channel a message belongs to (parent for
-    threads, the channel itself otherwise)."""
     return components.home_channel_id(msg)
-
 
 def consecutive_channel_states(snapshot, config, limits, now, bot_id,
                                ignore_message_ids=None):
-    """11. consecutive-reply state per actual channel.
-
-    Delegates to components.consecutive_channel_states, the shared
-    mechanical component; see there for the exact contract.
-    """
     return components.consecutive_channel_states(
         snapshot, config, limits, now, bot_id,
         ignore_message_ids=ignore_message_ids)
 
-
 def _is_human_message(msg, bot_application_id):
-    """1.21 human extraction (components.is_human_message)."""
     return components.is_human_message(msg, bot_application_id)
 
-
 def _has_required_role(msg, required_role_id):
-    """1.22 role extraction (components.has_required_role)."""
     return components.has_required_role(msg, required_role_id)
-
 
 def recent_metadata_entries(snapshot, config, limits, now,
                             ledger=None):
-    """1.31/1.32 + 1.1/1.2/1.3: recent candidate metadata."""
     target_channels = {str(c["id"]) for c in config.get("channels", [])}
     snapshot_by_id = {
         str(m.get("id")): m for m in snapshot.get("messages", [])
@@ -501,30 +395,8 @@ def recent_metadata_entries(snapshot, config, limits, now,
     entries.sort(key=lambda e: (e.get("timestamp") or "", e["id"]))
     return entries
 
-
 def collect_candidates(snapshot, ledger, config, limits, now,
                        excluded_ids=None, max_age_hours=None):
-    """Collect every eligible candidate under the module's rules.
-
-    Returns (candidates, kinds, snapshot_by_id, stages,
-    channel_states):
-      candidates -- [(timestamp, message), ...] in snapshot order,
-        mention-class and random-eligible messages alike
-      kinds -- {message id: mention kind} for the mention-class
-        subset (see mention_kind())
-      snapshot_by_id -- {message id: message} for context lookups
-      stages -- the stage boundaries in force (eligibility bound
-        and reporting only since 2026-12-07; they no longer drive
-        selection)
-      channel_states -- consecutive-reply state per actual channel
-        (see consecutive_channel_states()); random candidates in a
-        blocked text channel are already excluded here, before
-        selection, while mentions remain eligible
-
-    decide() is the only decision maker; snapshot_scan.py reuses
-    this so its metadata index can never drift from the decision
-    rules (spec 2026-12-06 04:24).
-    """
     target_channels = {str(c["id"]) for c in config.get("channels", [])}
     stages = sorted(STAGE_BOUNDARIES_HOURS)
     snapshot_by_id = {
@@ -638,17 +510,13 @@ def collect_candidates(snapshot, ledger, config, limits, now,
 
     return candidates, kinds, snapshot_by_id, stages, channel_states
 
-
-
 def _stage_of(ts, stages, now):
     for hours in stages:
         if ts >= now - timedelta(hours=hours):
             return hours
     return None
 
-
 def periodic_band_edges(limits):
-    """Age-band edges (hours) for periodic selection."""
     edges = limits.get("periodic_band_edges_hours")
     if not edges:
         min_age = limits.get("periodic_min_age_hours", 3)
@@ -656,36 +524,26 @@ def periodic_band_edges(limits):
             h for h in STAGE_BOUNDARIES_HOURS if h > min_age]
     return sorted(edges)
 
-
 def _text_before_vc(queue, config):
-    """連続フォールバック順序: 上限でないテキスト系 → vc系。"""
     by_id = {str(c.get("id")): c
              for c in (config or {}).get("channels", [])}
     return sorted(queue, key=lambda pair: (
         1 if components.channel_kind(pair[1], by_id) == "voice"
         else 0,))
 
-
 def periodic_band_pool(candidates, edges, now):
-    """Periodic age-band pool (components.periodic_band_pool)."""
     return components.periodic_band_pool(candidates, edges, now)
 
-
 def longterm_band_edges(limits):
-    """Stage start ages (hours) for long-term selection."""
     edges = limits.get("longterm_band_edges_hours")
     if not edges:
         edges = DEFAULT_LIMITS["longterm_band_edges_hours"]
     return sorted(edges)
 
-
 def longterm_band_pool(candidates, edges, now):
-    """Long-term stage pool (components.longterm_band_pool)."""
     return components.longterm_band_pool(candidates, edges, now)
 
-
 def annotate_forward_target(target, config):
-    """Mark a chosen target whose home channel replies via forward."""
     home_id = _home_channel_id(target)
     for channel in config.get("channels", []):
         if str(channel.get("id")) == home_id:
@@ -695,9 +553,7 @@ def annotate_forward_target(target, config):
             break
     return target
 
-
 def _recent_random_posts(ledger, count=20):
-    """Latest delivered random reply posts, newest first."""
     posts = [
         p for p in (ledger or {}).get("posts", [])
         if p.get("kind", "reply") == "reply"
@@ -705,9 +561,7 @@ def _recent_random_posts(ledger, count=20):
     posts.sort(key=lambda p: str(p.get("posted_at") or ""))
     return list(reversed(posts[-count:]))
 
-
 def component_interval_blocked(ledger, component, limits, now):
-    """True while the component's minimum posting interval runs."""
     try:
         minutes = float(
             limits.get(f"{component}_min_interval_minutes", 0) or 0)
@@ -725,9 +579,7 @@ def component_interval_blocked(ledger, component, limits, now):
         return (now - posted).total_seconds() < minutes * 60
     return False
 
-
 def diversify_queue(queue, ledger, snapshot_by_id):
-    """Reorder a periodic/longterm queue against channel/author bias."""
     if len(queue) < 2:
         return queue
     chan_counts = {}
@@ -757,7 +609,6 @@ def diversify_queue(queue, ledger, snapshot_by_id):
 
     return sorted(queue, key=key)
 
-
 WAKE_TARGET_MAX = 3
 WORKER_CONTRACT = {
     "max_targets": WAKE_TARGET_MAX,
@@ -766,9 +617,7 @@ WORKER_CONTRACT = {
     "response_immediate": True,
 }
 
-
 def _wake_targets(queue, component, count, snapshot_by_id, config):
-    """Up to WAKE_TARGET_MAX random targets for one wake."""
     targets, contexts = [], []
     for _ts, msg in queue[:max(0, min(WAKE_TARGET_MAX, count))]:
         target, ctx = with_context(snapshot_by_id, msg)
@@ -777,7 +626,6 @@ def _wake_targets(queue, component, count, snapshot_by_id, config):
         targets.append(target)
         contexts.append(ctx)
     return targets, contexts
-
 
 def decide(snapshot, ledger, config, now, rng, probability,
            excluded_ids=None, selection_mode="all"):
@@ -1060,7 +908,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
                 contexts=contexts)
     return result("none", "no_candidates")
 
-
 BRIEF_TARGET_KEYS = (
     "id", "channel_id", "channel_name", "author_id", "author_name",
     "author_bot", "timestamp", "mentions_bot", "reply_to_bot",
@@ -1076,9 +923,7 @@ BRIEF_TARGET_KEYS = (
     "attachments",
 )
 
-
 def brief_result(result):
-    """Strip every message text from a decide() result."""
     out = dict(result)
 
     def brief_target(target):
@@ -1108,7 +953,6 @@ def brief_result(result):
     out["contexts"] = [brief_context(c)
                        for c in out.get("contexts") or []]
     return out
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -1164,7 +1008,6 @@ def main():
         result = brief_result(result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

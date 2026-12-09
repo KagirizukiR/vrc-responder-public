@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Fetch messages (Actions only; bot token via env) -> snapshot JSON.
-scope reply=configured targets; mention_scan=other readable
-channels/threads (non-trigger: body+metadata skeleton only).
-author_has_required_role bool (member, else endpoint fallback,
-else absent=fail-closed); falsy fields omitted. Referenced
-message + reply flags, attachment descriptors, guild_emojis,
-bounded embeds recorded. Threads active+archived, capped
-newest-first. Per-channel failure -> errors, never aborts;
-non-zero only if token missing / no reply channel fetched.
-Independent reads bounded-parallel (MAX_WORKERS), assembled in
-original order; 429 honours Retry-After (bounded)."""
 
 import argparse
 import json
@@ -29,11 +18,9 @@ DATA = os.path.join(os.environ.get("RESPONDER_REPO") or os.path.join(HERE, "..",
 CONFIG_PATH = os.path.join(DATA, "config.json")
 DEFAULT_OUT_DIR = os.path.join(DATA, "inbox")
 
-
 def load_config():
     with open(CONFIG_PATH, encoding="utf-8") as fh:
         return json.load(fh)
-
 
 def api_get(token, path):
     req = urllib.request.Request(
@@ -59,9 +46,7 @@ def api_get(token, path):
                 delay = attempt + 1
             time.sleep(min(max(delay, 0.1), 5.0))
 
-
 def _parallel(fn, items):
-    """[(value, exc)] in input order."""
     items = list(items)
     if not items:
         return []
@@ -76,16 +61,13 @@ def _parallel(fn, items):
                 out.append((None, exc))
     return out
 
-
 def fetch_channel(token, channel_id, limit):
     return api_get(token, f"/channels/{channel_id}/messages?limit={limit}")
-
 
 def fetch_guild_id(token, channel_id):
     channel = api_get(token, f"/channels/{channel_id}")
     guild_id = channel.get("guild_id")
     return str(guild_id) if guild_id else None
-
 
 def fetch_guild_roles(token, guild_id):
     roles = api_get(token, f"/guilds/{guild_id}/roles")
@@ -94,16 +76,13 @@ def fetch_guild_roles(token, guild_id):
         for r in roles or []
     ]
 
-
 def fetch_guild_emojis(token, guild_id):
-    """Guild custom emoji list (name + id + animated flag)."""
     emojis = api_get(token, f"/guilds/{guild_id}/emojis")
     return [_compact({"id": str(e.get("id")),
                       "name": e.get("name", ""),
                       "animated": bool(e.get("animated"))})
             for e in emojis or []
             if e.get("id") and e.get("name")]
-
 
 def fetch_guild_channels(token, guild_id):
     channels = api_get(token, f"/guilds/{guild_id}/channels")
@@ -117,11 +96,9 @@ def fetch_guild_channels(token, guild_id):
         for c in channels or []
     ]
 
-
 def fetch_active_threads(token, guild_id):
     data = api_get(token, f"/guilds/{guild_id}/threads/active")
     return (data or {}).get("threads", []) or []
-
 
 def fetch_archived_public_threads(token, channel_id, limit=25):
     data = api_get(
@@ -130,29 +107,23 @@ def fetch_archived_public_threads(token, channel_id, limit=25):
         f"?limit={limit}")
     return (data or {}).get("threads", []) or []
 
-
 def fetch_member_roles(token, guild_id, user_id):
     member = api_get(token, f"/guilds/{guild_id}/members/{user_id}")
     return [str(r) for r in (member.get("roles") or [])]
 
-
 def fetch_guild_member(token, guild_id, user_id):
     return api_get(token, f"/guilds/{guild_id}/members/{user_id}")
-
 
 def fetch_single_message(token, channel_id, message_id):
     return api_get(
         token, f"/channels/{channel_id}/messages/{message_id}")
-
 
 def _compact(obj):
     return {k: v for k, v in obj.items()
             if v or k in ("content", "id", "timestamp")
             or k == "author_roles" and v is None}
 
-
 def content_metadata(raw):
-    """Counts/flags for non-text message payloads."""
     raw = raw if isinstance(raw, dict) else {}
     return _compact({
         "attachment_count": len(raw.get("attachments") or []),
@@ -162,9 +133,7 @@ def content_metadata(raw):
         "component_count": len(raw.get("components") or []),
     })
 
-
 def attachment_details(raw):
-    """Attachment descriptors for one message."""
     raw = raw if isinstance(raw, dict) else {}
     out = []
     for att in raw.get("attachments") or []:
@@ -177,14 +146,11 @@ def attachment_details(raw):
         }))
     return out
 
-
 def _bounded_text(value, limit=1000):
     text = str(value or "")
     return text[:limit]
 
-
 def embed_details(raw):
-    """Bounded embed bodies for one message."""
     raw = raw if isinstance(raw, dict) else {}
     out = []
     for embed in (raw.get("embeds") or [])[:10]:
@@ -217,9 +183,7 @@ def embed_details(raw):
         }))
     return out
 
-
 def normalise_reference(raw_ref):
-    """Normalise an embedded referenced_message payload (or None)."""
     if not isinstance(raw_ref, dict):
         return None
     author = raw_ref.get("author", {}) or {}
@@ -242,9 +206,7 @@ def normalise_reference(raw_ref):
         "timestamp": raw_ref.get("timestamp", ""),
     })
 
-
 def reply_flags(ref, bot_id, notes_ref, news_webhook_channel_ids=None):
-    """Classify a message's reference (what it replies to)."""
     flags = {
         "reply_to_bot": False,
         "reply_to_note": False,
@@ -272,7 +234,6 @@ def reply_flags(ref, bot_id, notes_ref, news_webhook_channel_ids=None):
         and str(ref.get("channel_id") or "") in news_ids
     )
     return flags
-
 
 def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
               required_role_id=None):
@@ -328,10 +289,7 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
         "reply_ping": reply_ping,
     })
 
-
 def stage_mention_scan(messages):
-    """非トリガーmention_scanは本文+metadata骨格のみ保持。
-    件数・limit・本文・時系列は変更しない。"""
     for msg in messages:
         if msg.get("scope") == "mention_scan" and not any(
                 msg.get(k) for k in (
@@ -341,7 +299,6 @@ def stage_mention_scan(messages):
                       "referenced_message"):
                 msg.pop(k, None)
     return messages
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -684,7 +641,6 @@ def main():
         fh.write("\n")
     print(f"wrote {path}: {len(messages)} messages, {len(errors)} errors")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

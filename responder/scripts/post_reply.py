@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""outbox返信・転送・リアクションを投稿し台帳へ記録する。"""
 
 import argparse
 import json
@@ -22,9 +21,7 @@ DEFAULT_ARCHIVE_DIR = os.path.join(DATA, "posted")
 DEFAULT_FAILED_DIR = os.path.join(DATA, "failed")
 PERMANENT_HTTP_CODES = (401, 403, 404)
 
-
 parse_ts = cap_accounting.parse_ts
-
 
 def load_json(path, default):
     try:
@@ -32,7 +29,6 @@ def load_json(path, default):
             return json.load(fh)
     except (OSError, ValueError):
         return default
-
 
 def save_json(path, data):
     if isinstance(data, dict) and "posts" in data:  # ledger prune
@@ -44,7 +40,6 @@ def save_json(path, data):
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         fh.write("\n")
-
 
 def send_message(token, channel_id, content, target_id=None,
                  guild_id=None):
@@ -84,19 +79,12 @@ def send_message(token, channel_id, content, target_id=None,
                 f"target={target_id} bot={body.get('id')}")
     return str(body["id"])
 
-
 def send_reply(token, channel_id, target_id, content,
                guild_id=None):
     return send_message(token, channel_id, content, target_id,
                         guild_id=guild_id)
 
-
 def add_reaction(token, channel_id, message_id, emoji):
-    """Add one emoji reaction with the bot token. PUT
-    /channels/{id}/messages/{id}/reactions/{emoji}/ @me; the emoji segment
-    is URL-encoded, using Discord's "name:id" form for guild custom emojis
-    and the raw character for unicode emojis. Returns nothing (Discord
-    answers 204)."""
     segment = urllib.parse.quote(str(emoji), safe="")
     url = (f"{API_BASE}/channels/{channel_id}/messages/"
            f"{message_id}/reactions/{segment}/@me")
@@ -112,9 +100,7 @@ def add_reaction(token, channel_id, message_id, emoji):
         resp.read()
     return None
 
-
 def http_error_detail(exc):
-    """Discord error body as a short, secret-free string."""
     detail = f"HTTP {exc.code}"
     try:
         raw = exc.read()
@@ -141,13 +127,8 @@ def http_error_detail(exc):
     text = raw.decode("utf-8", "replace").strip()
     return (detail + " " + text)[:500] if text else detail
 
-
 def trailing_bot_posts(token, channel_id, bot_id, limit=20,
                        ignore_message_ids=None):
-    """最新メッセージ列の末尾連続bot投稿数（投稿直前再判定用）。
-
-    ピン反応・VC挨拶など免除投稿は数えず、その先も見る。
-    """
     url = f"{API_BASE}/channels/{channel_id}/messages?limit={limit}"
     req = urllib.request.Request(url, headers={
         "Authorization": f"Bot {token}",
@@ -166,20 +147,16 @@ def trailing_bot_posts(token, channel_id, bot_id, limit=20,
             break
     return trailing
 
-
 def item_kind(item):
     kind = item.get("kind")
     return kind if kind in ("reply", "transfer", "reaction") \
         else "reply"
 
-
 def dedupe_key(item):
     return str(item.get("dedupe_key")
                or f"{item_kind(item)}:{item.get('target_message_id','')}")
 
-
 def retire_file(ledger, failed_ids, attempts, path, item, now, error):
-    """Retire an outbox file like a permanent failure."""
     target = str(item.get("target_message_id", ""))
     kind = item_kind(item)
     key = dedupe_key(item)
@@ -204,7 +181,6 @@ def retire_file(ledger, failed_ids, attempts, path, item, now, error):
     attempts.pop(key, None)
     attempts.pop(target, None)
     return target
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -705,7 +681,6 @@ def main():
         save_json(attempts_path, attempts)
         print("attempts updated")
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
