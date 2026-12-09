@@ -32,7 +32,6 @@ from datetime import datetime, timezone
 
 API_BASE = "https://discord.com/api/v10"
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Actions: code=public shell, data=private checkout (RESPONDER_REPO).
 DATA = os.path.join(os.environ.get("RESPONDER_REPO") or os.path.join(HERE, "..", ".."), "responder")
 CONFIG_PATH = os.path.join(DATA, "config.json")
 DEFAULT_OUT_DIR = os.path.join(DATA, "inbox")
@@ -208,10 +207,6 @@ def normalise_reference(raw_ref):
         "author_id": str(author.get("id", "")),
         "author_name": author.get("username", ""),
         "author_bot": bool(author.get("bot", False)),
-        # Webhook id when the ORIGINAL was itself a webhook post
-        # (e.g. one of the bunshin's notes in 分身ちゃんのノート);
-        # None otherwise. reply_flags matches on it to recognise
-        # replies to the notes webhook.
         "webhook_id": (
             str(raw_ref["webhook_id"]) if raw_ref.get("webhook_id")
             else None
@@ -220,10 +215,6 @@ def normalise_reference(raw_ref):
         **content_metadata(raw_ref),
         "embeds": embed_details(raw_ref),
         "attachments": attachment_details(raw_ref),
-        # Message type / flags (2026-12-06): empty-content replies
-        # that Discord then refused to answer with HTTP 400 could
-        # not be classified from the snapshot; record the raw
-        # type/flags so system-ish messages are recognisable.
         "message_type": raw_ref.get("type"),
         "message_flags": raw_ref.get("flags") or 0,
         "timestamp": raw_ref.get("timestamp", ""),
@@ -285,20 +276,9 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
         "author_id": str(author.get("id", "")),
         "author_name": author.get("username", ""),
         "author_bot": bool(author.get("bot", False)),
-        # Webhook id when the message was posted through a webhook
-        # (e.g. the news pipeline's posts, and the bunshin's notes in
-        # 分身ちゃんのノート, which are posted via the news/note/
-        # webhook route since 2026-12-06 02:29 JST). Recorded so
-        # select_target.py can exclude webhook posts from reply
-        # candidates explicitly, not only via author_bot.
         "webhook_id": (
             str(raw["webhook_id"]) if raw.get("webhook_id") else None
         ),
-        # Guild roles of the author at fetch time (role id strings).
-        # None means the raw message carried no member object at all;
-        # main() replaces None via the member-endpoint fallback.
-        # Bool only (role list never leaves fetch); None=unknown,
-        # resolved by main()'s member fallback, then omitted.
         "author_has_required_role": (
             str(required_role_id) in
             {str(r) for r in (member.get("roles") or [])}
@@ -310,7 +290,6 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
         **content_metadata(raw),
         "embeds": embed_details(raw),
         "attachments": attachment_details(raw),
-        # Raw message type / flags; see normalise_reference.
         "message_type": raw.get("type"),
         "message_flags": raw.get("flags") or 0,
         "timestamp": raw.get("timestamp", ""),
@@ -318,17 +297,7 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
         "referenced_message_id": (
             str(ref["message_id"]) if ref.get("message_id") else None
         ),
-        # The original message this message replies to (author +
-        # content), embedded by Discord in the payload when present.
-        # main() fills this via a single-message fetch when the
-        # payload has a reference but no embedded original.
         "referenced_message": ref_norm,
-        # Reply classification metadata (see reply_flags). main()
-        # recomputes these after the single-message fallback fills
-        # a missing referenced_message. reply_ping is whether the
-        # referenced author appears in mentions; webhook authors
-        # cannot be pinged as a bot mention in the usual sense, but
-        # the raw metadata is preserved when Discord supplies it.
         "reply_to_bot": flags["reply_to_bot"],
         "reply_to_note": flags["reply_to_note"],
         "reply_to_webhook": flags["reply_to_webhook"],
@@ -365,9 +334,6 @@ def main():
 
     config = load_config()
     bot_id = str(config["bot_application_id"])
-    # Notes-webhook identity for reply classification (spec
-    # 2026-12-06 03:27): replies to the bunshin's notes count as
-    # reactions to the bunshin. Absent config -> no note matching.
     notes_cfg = config.get("notes") or {}
     notes_ref = None
     if notes_cfg.get("channel_id") and notes_cfg.get("webhook_id"):
@@ -376,10 +342,6 @@ def main():
     response_cfg = config.get("response_module") or {}
     limit = args.limit or config["limits"]["fetch_limit_per_channel"]
 
-    # Guild + role table (best effort: a failure here must not block the
-    # message fetch itself; it is recorded in errors and the snapshot
-    # simply carries no role table, which downstream treats fail-closed
-    # for the required-role filter).
     errors = []
     guild_id = None
     guild_roles = []
@@ -412,10 +374,6 @@ def main():
                 print(f"WARNING: {errors_note}", file=sys.stderr)
                 errors.append({"channel_id": None, "error": errors_note})
 
-    # Fetch plan: the reply targets at the full limit (scope "reply"),
-    # plus every other message-capable guild channel at the smaller
-    # mention-scan limit (scope "mention_scan"). See the module
-    # docstring / config.json "mention_scan".
     scan_cfg = config.get("mention_scan") or {}
     scan_limit = args.limit or int(scan_cfg.get("limit_per_channel", 50))
     scan_types = {int(t) for t in scan_cfg.get(
@@ -438,9 +396,6 @@ def main():
             {"id": gc["id"], "name": gc["name"], "type": gc["type"]})
         plan.append(entry)
 
-    # Threads (spec 2026-12-06 03:12): container channels (forum /
-    # media) hold no messages of their own, and threads anywhere in
-    # the guild are covered as described in the module docstring.
     CONTAINER_TYPES = {15, 16}
     THREAD_PARENT_TYPES = {0, 5, 15, 16}
     MAX_THREADS = 200
@@ -482,9 +437,6 @@ def main():
                 archived = fetch_archived_public_threads(
                     token, gc["id"])
             except Exception as exc:  # noqa: BLE001
-                # Archived-thread listing is best effort; only
-                # surface failures for targets / containers, where
-                # threads are the content, not scan extras.
                 if gc["id"] in target_ids or \
                         gc["type"] in CONTAINER_TYPES:
                     errors.append({
@@ -496,7 +448,6 @@ def main():
                 continue
             for th in archived:
                 note_thread(th, True)
-        # Newest first (snowflake ids grow with time), capped.
         threads_sorted = sorted(discovered.values(),
                                 key=lambda t: t["id"], reverse=True)
         for th in threads_sorted[:MAX_THREADS]:
@@ -547,13 +498,8 @@ def main():
                 msg["is_thread"] = True
                 msg["parent_id"] = thread["parent_id"]
                 msg["parent_name"] = thread["parent_name"]
-            # non-thread: is_thread/parent_* omitted (falsy)
             messages.append(msg)
 
-    # All-fail means no reply-scope channel was fetched at all.
-    # Counting errors is wrong: thread-listing failures share the
-    # reply scope, so the error count can exceed (or coincidentally
-    # equal) the configured channel count either way.
     fetched_ids = {c["id"] for c in fetched_channels
                    if not c.get("container")}
     target_plan_ids = {e["id"] for e in plan
@@ -563,9 +509,6 @@ def main():
         print("all target channel fetches failed", file=sys.stderr)
         return 1
 
-    # Fallback: messages whose raw payload had no member object get
-    # their author's roles via the guild member endpoint (once per
-    # unique author). Failures leave author_roles empty (fail-closed).
     member_fallback_count = 0
     if guild_id:
         missing = {
@@ -593,10 +536,6 @@ def main():
         msg.pop("author_roles", None)
     stage_mention_scan(messages)
 
-    # Reply-context fallback: a message whose payload referenced an
-    # original but did not embed it gets the original fetched once per
-    # unique (channel, message) pair. Replies always reference the
-    # same channel, so the message's own channel id is used.
     referenced_fallback_count = 0
     ref_cache = {}
     for msg in messages:
@@ -614,18 +553,11 @@ def main():
                 ref_cache[key] = None
             referenced_fallback_count += 1
         msg["referenced_message"] = ref_cache[key]
-        # The reference is (possibly) resolved now, so recompute
-        # the reply classification that normalise() had to base on
-        # the missing embedded original (spec 2026-12-06 03:27).
         flags = reply_flags(
             msg["referenced_message"], bot_id, notes_ref,
             response_cfg.get("news_webhook_channel_ids"))
         msg.update(flags)
-        # reply_ping cannot be recomputed here (the raw mentions
-        # list is not retained); normalise() already recorded it
-        # from the payload when the referenced author was present.
 
-    # Resolve the configured required role name to an id (exact match).
     required_role = None
     req_cfg = config.get("required_role") or {}
     if req_cfg.get("name"):
@@ -639,12 +571,6 @@ def main():
 
     messages.sort(key=lambda m: (m["timestamp"], m["id"]))
     now = datetime.now(timezone.utc)
-    # Voice-log participant identity (2026-12-08 JST): Carl-bot
-    # embeds carry a user id in the footer but not whether that
-    # user is a bot. Resolve only recent join/change participants
-    # (bounded) through the guild-member endpoint so downstream
-    # VC greetings can exclude bots reliably. Known message
-    # authors are reused without another request.
     voice_participants = {}
     known_authors = {
         m["author_id"]: m for m in messages if m.get("author_id")}

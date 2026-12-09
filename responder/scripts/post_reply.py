@@ -36,7 +36,6 @@ def load_json(path, default):
 
 def save_json(path, data):
     if isinstance(data, dict) and "posts" in data:  # ledger prune
-        # Dedupe id lists are kept whole; only audit history is capped.
         data["posts"] = data["posts"][-2000:]
         for k in ("failed_posts", "duplicate_incidents"):
             if isinstance(data.get(k), list):
@@ -55,11 +54,6 @@ def send_message(token, channel_id, content, target_id=None,
         "allowed_mentions": {"parse": [], "replied_user": True},
     }
     if target_id:
-        # Mention/response replies must be real Discord replies.
-        # fail_if_not_exists=False silently degraded to a plain
-        # post when the reference was invalid (VC mention
-        # 1579940619126702101指摘); fail instead so the sweep
-        # records/retries rather than posting non-reply form.
         payload["message_reference"] = {
             "type": 0,
             "message_id": str(target_id),
@@ -192,9 +186,6 @@ def retire_file(ledger, failed_ids, attempts, path, item, now, error):
     if kind == "transfer":
         ledger.setdefault("transfer_failed_ids", []).append(target)
     elif kind == "reaction":
-        # A failed reaction must not block a later text reply to
-        # the same message, so it gets its own failed list rather
-        # than failed_message_ids (which excludes candidates).
         ledger.setdefault("reaction_failed_ids", []).append(target)
     else:
         ledger["failed_message_ids"].append(target)
@@ -233,10 +224,6 @@ def main():
             == os.path.abspath(DEFAULT_LEDGER)
             or os.path.abspath(args.archive_dir)
             == os.path.abspath(DEFAULT_ARCHIVE_DIR)):
-        # A dry run still records into the ledger it is given and
-        # archives outbox files; against the real ledger that
-        # would mark targets replied and consume cap. Tests pass
-        # explicit temp paths.
         print("ERROR: --dry-run requires explicit --ledger and "
               "--archive-dir outside the real state",
               file=sys.stderr)
@@ -249,7 +236,6 @@ def main():
 
     config = load_json(CONFIG_PATH, {})
     limits_cfg = config.get("limits", {})
-    # 上限式の正本は cap_accounting.cap_status_b2（B2式）。
     cooldown_minutes = config.get("limits", {}).get(
         "cooldown_minutes", 0)
     interval_seconds = limits_cfg.get("interval_seconds", 0)
@@ -300,9 +286,6 @@ def main():
             del attempts[target]
             attempts_changed = True
 
-    # Load every queued item up front and process mentions first
-    # (their priority in select_target.py), then oldest first, so a
-    # sweep with room for only one post spends it on the mention.
     queue = []
     for path in args.files:
         item = load_json(path, None)
@@ -326,9 +309,6 @@ def main():
 
     failed = False
     changed = False
-    # Duplicate-incident accounting (spec 2026-12-06 03:02): record
-    # any target posted more than once; cap_accounting excludes all
-    # of its posts from the cap from now on (consumption zero).
     for incident in cap_accounting.new_incidents(ledger, now):
         ledger["duplicate_incidents"].append(incident)
         changed = True
@@ -342,18 +322,8 @@ def main():
         content = (item.get("content") or "").strip()
         kind = item_kind(item)
         key = dedupe_key(item)
-        # Attempts keep the legacy target-id key for replies;
-        # transfers use their dedupe key so the two never collide.
         attempt_key = target if kind == "reply" else key
         if kind == "reaction":
-            # Reaction items (spec 2026-12-06 23:49 JST): no text
-            # is posted, so none of the reply machinery applies --
-            # no hourly cap, no cooldown, no consecutive limit,
-            # and cap consumption is zero (cap_accounting counts
-            # kind="reply" only). Dedupe is the ledger's
-            # reacted_message_ids: at most one reaction per
-            # message, ever. The same failsafe bounds (pending
-            # age / attempt count) retire stale items.
             emoji = str(item.get("emoji") or "").strip()
             if not target or not channel_id or not emoji:
                 print(f"WARNING: incomplete reaction file {path}; "
@@ -403,10 +373,6 @@ def main():
                     add_reaction(token, channel_id, target, emoji)
             except urllib.error.HTTPError as exc:
                 detail = http_error_detail(exc)
-                # 400 here means the emoji itself was rejected
-                # (unknown custom emoji): retrying cannot fix it,
-                # so it is permanent for reactions, like 401/403/
-                # 404. Other codes stay transient.
                 if exc.code in PERMANENT_HTTP_CODES \
                         or exc.code == 400:
                     retire_file(ledger, failed_ids, attempts, path,
@@ -471,13 +437,6 @@ def main():
                   f"not retrying")
             drop_attempt(attempt_key)
             continue
-        # A requeued_at marker is an explicit operator requeue of a
-        # permanently-failed file (e.g. after a poster fix); the
-        # ledger failure record stays as history, the retry runs.
-        # Failsafe bounds: a reply that has been pending too long, or
-        # retried too many times, is retired instead of posted late /
-        # retried forever. Checked before the transient guards so an
-        # expired file leaves the outbox even while a guard is shut.
         try:
             created_at = parse_ts(str(item.get("created_at", "")))
         except ValueError:
@@ -508,12 +467,6 @@ def main():
             print(f"retired {path}: retry limit reached; "
                   f"archived to {dest}", file=sys.stderr)
             continue
-        # A failsafe resend (this file was already processed in an
-        # earlier run, or was explicitly re-queued) and mention
-        # replies are exempt from the hourly cap and the cooldown,
-        # and consume nothing from either (spec 2026-12-06 03:00).
-        # 再送免除は送信試行失敗・requeue のみ。上限/cooldown
-        # 待ちで記録された attempt は免除対象にしない（上限迂回防止）。
         _att = attempts.get(attempt_key) or {}
         is_resend = (
             str(_att.get("last_reason", "")).startswith("send_error")
@@ -544,9 +497,6 @@ def main():
                 record_attempt(attempt_key, "hourly_cap")
                 continue
             last_random = cap_accounting.last_counted_random_time(ledger)
-            # cooldown_minutes == 0 means the cooldown is abolished
-            # (spec change 2026-12-06 04:15 JST, あ〜る): skip the
-            # check entirely so no interval can ever block.
             cooldown_blocked = (
                 interval_seconds > 0 and last_random is not None
                 and last_random >= now - timedelta(
@@ -565,10 +515,6 @@ def main():
                 record_attempt(attempt_key, "cooldown")
                 continue
         if kind == "transfer":
-            # Append the bunshin reply URL when that reply is
-            # already in the ledger (normally queued just before
-            # this notice in the same sweep). The notice itself
-            # carries the original + human-reply URLs from cron.
             guild_id = str(item.get("guild_id")
                            or config.get("guild_id") or "")
             for post in reversed(ledger.get("posts", [])):
@@ -584,11 +530,6 @@ def main():
                     if url not in content:
                         content = f"{content}\n分身の返信: {url}"
                     break
-        # 投稿直前の連続再判定（ランダム系＋投稿ラベル、応答系
-        # のみ除外）。転送投稿も対象で、判定は宛先チャンネル
-        # （日記！転送ならざつだん！）で行う（2026-12-08 10:29
-        # JST あ〜る指摘: 転送免除でざつだん！が連続投稿だらけ
-        # になっていた）。
         dest_channel_id = str(
             item.get("forward_to_channel_id") or channel_id)
         if (kind == "reply" and not exempt
@@ -629,9 +570,6 @@ def main():
                     posted_channel = forward_to
                     fallback = "forwarded_reply"
             elif forward_to and forward_to != channel_id:
-                # 日記！ forwarded reply: plain post into the
-                # forward channel with the target URL, never an
-                # in-place message_reference reply.
                 guild_id = str(item.get("guild_id")
                                or config.get("guild_id") or "")
                 plain = content
@@ -645,7 +583,6 @@ def main():
                 posted_channel = forward_to
                 fallback = "forwarded_reply"
             elif kind == "transfer" or component == "post":
-                # 投稿ラベルは自発発言（返信参照なし）。
                 bot_message_id = send_message(
                     token, channel_id, content)
             else:
@@ -658,16 +595,8 @@ def main():
                     detail = http_error_detail(exc)
                     if ("REPLIES_CANNOT_REPLY_TO_SYSTEM_MESSAGE"
                             not in detail):
-                        # Body already consumed; carry the detail
-                        # out so the outer handler can record it.
                         exc.discord_detail = detail
                         raise
-                    # The target is a system message (the empty-
-                    # content webhook "replies" of 2026-12-06):
-                    # Discord refuses a message_reference to it,
-                    # permanently. Answer with a plain message in
-                    # the same channel carrying the target URL, so
-                    # the response still lands where it belongs.
                     guild_id = str(item.get("guild_id")
                                    or config.get("guild_id") or "")
                     plain = content
@@ -684,11 +613,6 @@ def main():
                             token, channel_id, plain)
                         fallback = "plain_system_message"
                     except urllib.error.HTTPError as exc2:
-                        # Bot may lack Send Messages in that
-                        # channel (fortune channel, 2026-12-06:
-                        # HTTP 403 code=50013). Last resort: the
-                        # response module's forward channel, with
-                        # the target URL already in the text.
                         forward_id = str(
                             (config.get("response_module") or {})
                             .get("forward_channel_id") or "")
@@ -710,9 +634,6 @@ def main():
             detail = (getattr(exc, "discord_detail", None)
                       or http_error_detail(exc))
             if exc.code in PERMANENT_HTTP_CODES:
-                # Permanent failure (e.g. no post permission in a
-                # mention-scan channel): record it and archive the
-                # outbox file under failed/ so it is never retried.
                 retire_file(ledger, failed_ids, attempts, path, item,
                             now, detail)
                 changed = True
@@ -770,9 +691,6 @@ def main():
                if forward_to else {}),
         })
         changed = True
-        # Persist per post, before archiving: a crash later in the
-        # sweep must not leave a posted reply with no ledger record
-        # (the next sweep would post it again).
         save_json(args.ledger, ledger)
         os.makedirs(args.archive_dir, exist_ok=True)
         dest = os.path.join(args.archive_dir, os.path.basename(path))
