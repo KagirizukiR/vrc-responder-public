@@ -121,6 +121,18 @@ def ruru_named(content):
       return True
   return False
 
+def return_component(candidate_count, round_no=0, max_rounds=3):
+  """帰還: 抽出全落ちなら取得へ回帰（台帳1.4と単一正本）。
+
+  抽出モジュール群のフラグ無し抽出と定義の間に置く。候補が
+  残れば定義→文脈→decision→生成へ進み、全落ちかつ巡回上限
+  未満なら即座に取得モジュール群へ回帰する。"""
+  dropped = not candidate_count
+  back = dropped and round_no < max_rounds
+  return {"all_dropped": dropped, "return_to_acquisition": back,
+          "round": round_no, "max_rounds": max_rounds,
+          "next_phase": "acquisition" if back else "definition"}
+
 def flagless_response_detect(message, bot_application_id="",
                              ml_crew_role_id=None):
   """抽出内フラグ無し検出: 明瞭=応答/曖昧=応答(曖昧)+LLM/他=通常。"""
@@ -422,10 +434,11 @@ def response_forward_channel_id(message, config, kind=None,
                        kind, component, lane)
 
 def route_for_channel(channel_id, config, kind=None, component=None,
-                      lane=None):
-  """snapshot未着地でもconfigだけで宛先を機械決定。対象channelは転送設定なしならその場。"""
+                      lane=None, parent_id=None):
+  """configだけで宛先を機械決定。threadはparentで対象判定しその場。"""
   home = str(channel_id or "")
-  dest = _forward_dest(home, config, kind, component, lane)
+  dest = _forward_dest(str(parent_id or home), config,
+                       kind, component, lane)
   return (home, str(dest) if dest else None)
 
 def transfer_route(message, config, kind=None, component=None,

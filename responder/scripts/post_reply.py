@@ -740,7 +740,13 @@ def _main_locked():
       # 既存queue含め最終段でconfig機械routeへ上書き（対象channel誤転送防止）
       try:
         import components as _components
-        _ch,_fw=_components.route_for_channel(channel_id,config,item.get("mention_kind"),component)
+        _parent=item.get("parent_id")
+        if not _parent:
+          _inbox=os.path.join(DATA,"inbox")
+          _names=sorted((n for n in os.listdir(_inbox) if n.startswith("snapshot-")),reverse=True)
+          _snap=load_json(os.path.join(_inbox,_names[0]),{}) if _names else {}
+          _parent=next((t.get("parent_id") for t in _snap.get("threads") or [] if str(t.get("id"))==channel_id),None) or next((m.get("parent_id") for m in _snap.get("messages") or [] if str(m.get("channel_id"))==channel_id),None)
+        _ch,_fw=_components.route_for_channel(channel_id,config,item.get("mention_kind"),component,parent_id=_parent)
         forward_to=_fw or ""
       except Exception:
         pass

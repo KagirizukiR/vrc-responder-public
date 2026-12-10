@@ -262,19 +262,23 @@ def phrase_bias_audit(repo, texts=None):
     "alternatives": alternatives[:8],
     "findings": findings,
   }
+def _overused(repo, minimum):
+  counts = _Counter(u.get("expression") for u in _load_usage(repo)
+      if u.get("expression") and classify_usage(u) == "llm")
+  return [e for e, n in counts.most_common() if n >= minimum]
 def suppressed_hits(repo, text):
-  """閾値超過定型句を候補文が使っていたら機械検出する。"""
+  """閾値超過定型句・過剰使用表現を候補文が使っていたら機械検出。"""
   if not text or is_mechanical_text(text):
     return []
-  return [p["phrase"] for p in phrase_bias_audit(repo)["exceeded"]
+  hits = [p["phrase"] for p in phrase_bias_audit(repo)["exceeded"]
       if _phrase_hit(p["kind"], p["phrase"], text)]
+  return hits + [e for e in _overused(repo, 10)
+      if e.lstrip("~〜") in text and e not in hits]
 def style_guard(repo):
   audit = phrase_bias_audit(repo)
   # 代替候補自体が過剰使用なら偏りを移すだけなので機械除外し、
   # 過剰使用表現はavoidへ回す（LLM入力は増やさない）。
-  counts = _Counter(u.get("expression") for u in _load_usage(repo)
-      if u.get("expression") and classify_usage(u) == "llm")
-  overused = [e for e, n in counts.most_common() if n >= 5]
+  overused = _overused(repo, 5)
   alternatives = [a for a in audit["alternatives"]
       if a not in overused]
   avoid = list(dict.fromkeys(

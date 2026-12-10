@@ -492,7 +492,8 @@ def extract_unflagged(ctx, unflagged):
         if state and state.get("blocked"):
             continue
         out.append((idx, ts, msg))
-    return {"candidates": out, "kinds": kinds, "flagless": flagless}
+    return {"candidates": out, "kinds": kinds, "flagless": flagless,
+            "return": components.return_component(len(out))}
 
 def _ledger_excluded(snapshot, ledger, config, excluded_ids=None):
     excluded = components.ledger_excluded_ids(
