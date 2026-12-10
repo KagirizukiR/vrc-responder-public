@@ -70,9 +70,8 @@ def transition(entry,to,reason=None,now_epoch=None):
   # 未完120秒再wake(MODULES仕様)。投稿間隔ブレーキではない。
   entry["deadline_epoch"]=t+120
  elif to=="delivered":
-  # 配送済み未着手の再配送はattempt連動で間引く。同一chatへ
-  # 120秒毎に重ねると着手待ち行列自体が増えて遅延が悪化する。
-  entry["deadline_epoch"]=t+min(600,120*int(entry.get("attempt") or 1))
+  # 配送証明は着手ではない。未着手は120秒で再駆動する。
+  entry["deadline_epoch"]=t+120
  elif to in _DEADLINE:entry["deadline_epoch"]=t+_DEADLINE[to]
  if to in ("started","progress"):entry["heartbeat_epoch"]=t
  if reason:entry["last_reason"]=str(reason)[:80]
