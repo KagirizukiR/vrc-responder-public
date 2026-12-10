@@ -529,7 +529,8 @@ def _ledger_excluded(snapshot, ledger, config, excluded_ids=None):
     for msg in snapshot.get("messages", []):
         mid = str(msg.get("id"))
         if (mid in rejected or mid in replied) \
-                and mid not in other and \
+                and mid not in other \
+                and mid not in {str(x) for x in (excluded_ids or [])} and \
                 components.is_ml_crew_message(
                     msg, _ml_crew_role_id(config)):
             excluded.discard(mid)

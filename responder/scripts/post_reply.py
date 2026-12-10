@@ -33,27 +33,45 @@ def load_json(path, default):
       return json.load(fh)
   except (OSError, ValueError):
     return default
+def recorded_lane(lane,target_id,at_epoch=None):
+  """primaryは対象60秒以内処理の証拠がある時だけ記録。"""
+  if lane!="primary":return lane or "unknown"
+  try:
+    created=((int(target_id)>>22)+1420070400000)/1000
+    at=float(at_epoch)
+  except Exception:return "unknown"
+  return lane if 0<=at-created<=60 else "unknown"
 def reconcile_post_lanes(ledger, archive_dir):
-  """既存laneはarchive/wake enqueued証拠がある分だけ補完。"""
-  missing=[p for p in ledger.get("posts") or [] if not p.get("lane")]
-  if not missing:return 0
+  """lane補完/是正。primary誤記録はunknownへ。"""
+  posts=[p for p in ledger.get("posts") or []
+         if not p.get("lane") or p.get("lane")=="primary"]
+  if not posts:return 0
   wake=load_json(os.environ.get("RURU_WAKE_LEDGER") or os.path.expanduser(
     "~/workspace/goals/discord-auto-posting-for-task-results/"
     "hidden_files/responder/gateway/wake_ledger.json"),{})
   targets=wake.get("targets") or {};filled=0
-  for post in missing:
+  for post in posts:
     arch=load_json(os.path.join(archive_dir,"%s-%s.json"%(
       post.get("kind"),post.get("target_message_id"))),{})
-    lane=arch.get("lane")
+    e=targets.get(str(post.get("target_message_id"))) or {}
+    lane=arch.get("lane") or post.get("lane")
+    at=None
+    if arch.get("created_at"):
+      try:at=parse_ts(arch["created_at"]).timestamp()
+      except Exception:pass
+    if at is None and e.get("queued_epoch"):
+      at=e["queued_epoch"]
     if not lane:
-      e=targets.get(str(post.get("target_message_id"))) or {}
       try:posted=parse_ts(post.get("posted_at")).timestamp()
       except Exception:posted=0
       if e.get("close_reason")=="enqueued" and e.get("lane") and \
           abs(posted-float(e.get("closed_epoch") or 0))<=180 and \
           (not e.get("component") or e.get("component")==post.get("component")):
         lane=e["lane"]
-    if lane:post["lane"]=lane;filled+=1
+    if lane:
+      lane=recorded_lane(lane,post.get("target_message_id"),at)
+      if post.get("lane")!=lane:
+        post["lane"]=lane;filled+=1
   return filled
 def save_json(path, data):
   if isinstance(data, dict) and "posts" in data:
@@ -450,7 +468,7 @@ def _main_locked():
           if existing:
             break
       if existing:
-        ledger["posts"].append({"posted_at": now.isoformat(), "kind": kind, "dedupe_key": key, "channel_id": channel_id, "target_message_id": target, "bot_message_id": existing, "reason": item.get("reason", ""), "component": item.get("component", ""), "lane": item.get("lane") or "unknown", "resend": False, "dry_run": False, "recovered_intent": True})
+        ledger["posts"].append({"posted_at": now.isoformat(), "kind": kind, "dedupe_key": key, "channel_id": channel_id, "target_message_id": target, "bot_message_id": existing, "reason": item.get("reason", ""), "component": item.get("component", ""), "lane": recorded_lane(item.get("lane"),target,parse_ts(item["created_at"]).timestamp() if item.get("created_at") else now.timestamp()), "resend": False, "dry_run": False, "recovered_intent": True})
         if kind == "transfer":
           ledger["transfer_message_ids"].append(target)
           transferred.add(target)
@@ -555,7 +573,7 @@ def _main_locked():
           "emoji": emoji,
           "reason": item.get("reason", ""),
           "component": item.get("component", ""),
-          "lane": item.get("lane") or "unknown",
+          "lane": recorded_lane(item.get("lane"),target,parse_ts(item["created_at"]).timestamp() if item.get("created_at") else now.timestamp()),
           "resend": bool(r_resend),
           "dry_run": bool(args.dry_run),
         })
@@ -899,7 +917,7 @@ def _main_locked():
       "target_message_id": target,
       "bot_message_id": bot_message_id,
       "reason": item.get("reason", ""),
-      "component": component or "", "lane": item.get("lane") or "unknown", "api_label": item.get("api_label"), "mention_kind": item.get("mention_kind"),
+      "component": component or "", "lane": recorded_lane(item.get("lane"),target,parse_ts(item["created_at"]).timestamp() if item.get("created_at") else now.timestamp()), "api_label": item.get("api_label"), "mention_kind": item.get("mention_kind"),
       "resend": bool(is_resend),
       "dry_run": bool(args.dry_run),
       **({"fallback": fallback} if fallback else {}),
