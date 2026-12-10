@@ -7,6 +7,7 @@ import random
 import re
 import sys
 from datetime import datetime
+import vocabulary
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 API_VERSION = 1
@@ -509,6 +510,12 @@ def _voice_event_time(embed, message):
 
 def voice_join_events(snapshot, config, ledger, now,
            queued_participant_ids=None):
+  """voice-logから参加/おかえり/またねを機械判定するfallback経路。
+
+  瞬間rejoin(既定3秒未満)は回線/端末変更として挨拶対象外。
+  退室は3秒経過後だけfarewell、再入室は3秒以上なら期間を問わずreturn。
+  通常joinだけ既存cooldownを適用する。
+  """
   snapshot = snapshot if isinstance(snapshot, dict) else {}
   config = config if isinstance(config, dict) else {}
   cfg = config.get("voice_greeting") or {}
@@ -519,6 +526,8 @@ def voice_join_events(snapshot, config, ledger, now,
   target_name = str(cfg.get("target_voice_channel_name") or "")
   max_age = float(cfg.get("max_event_age_minutes", 15)) * 60
   cooldown = float(cfg.get("cooldown_minutes", 120)) * 60
+  instant = float(cfg.get("instant_rejoin_seconds", 3))
+  farewell_delay = float(cfg.get("farewell_delay_seconds", 3))
   bot_id = str(config.get("bot_application_id") or "")
   participants = snapshot.get("voice_participants") or {}
   authors = {}
@@ -534,6 +543,7 @@ def voice_join_events(snapshot, config, ledger, now,
     (ledger.get("posting_intents") or {}).items() if v}
   queued = {str(x) for x in (queued_participant_ids or [])}
   last_greeted = {}
+  greeted_after = {}
   for post in ledger.get("posts", []):
     pid = str(post.get("vc_participant_id") or "")
     if not pid:
@@ -542,10 +552,12 @@ def voice_join_events(snapshot, config, ledger, now,
       posted = parse_ts(post.get("posted_at"))
     except (TypeError, ValueError):
       continue
-    if pid not in last_greeted or posted > last_greeted[pid]:
-      last_greeted[pid] = posted
-  events = []
-  seen_participants = set()
+    kind = str(post.get("vc_greeting_kind") or "join")
+    key = (pid, kind)
+    if key not in last_greeted or posted > last_greeted[key]:
+      last_greeted[key] = posted
+    greeted_after.setdefault(key, []).append(posted)
+  raw_events = []
   for msg in snapshot.get("messages") or []:
     if not isinstance(msg, dict):
       continue
@@ -559,25 +571,29 @@ def voice_join_events(snapshot, config, ledger, now,
         continue
       title = str(embed.get("title") or "").lower()
       description = str(embed.get("description") or "")
+      action = None
       if "joined voice" in title:
-        destination = description
+        if not target_name or target_name in description:
+          action = "join"
+      elif "left voice" in title:
+        if not target_name or target_name in description:
+          action = "leave"
       elif "changed voice" in title:
-        after = [line for line in description.splitlines()
-            if "after" in line.lower()]
-        destination = after[0] if after else ""
-      else:
+        lines = description.splitlines()
+        before = " ".join(x for x in lines if "before" in x.lower())
+        after = " ".join(x for x in lines if "after" in x.lower())
+        if target_name and target_name in after and target_name not in before:
+          action = "join"
+        elif target_name and target_name in before and target_name not in after:
+          action = "leave"
+      if not action:
         continue
-      if target_name and target_name not in destination:
-        continue
-      footer = str((embed.get("footer") or {}).get("text")
-            or "")
+      footer = str((embed.get("footer") or {}).get("text") or "")
       match = _VOICE_ID_RE.search(footer)
       if not match:
         continue
       participant_id = match.group(1)
-      if participant_id == bot_id or \
-          participant_id in seen_participants or \
-          participant_id in queued:
+      if participant_id == bot_id:
         continue
       info = participants.get(participant_id)
       if info is None and participant_id in authors:
@@ -589,42 +605,98 @@ def voice_join_events(snapshot, config, ledger, now,
       event_at = _voice_event_time(embed, msg)
       if event_at is None:
         continue
-      age = (now - event_at).total_seconds()
-      if age < -60 or age > max_age:
-        continue
-      event_id = f"{msg.get('id')}-{participant_id}"
-      if event_id in done:
-        continue
-      greeted = last_greeted.get(participant_id)
-      if greeted is not None and \
-          (now - greeted).total_seconds() < cooldown:
-        continue
       name = str((embed.get("author") or {}).get("name")
            or info.get("name") or "みんな")
       name = re.sub(r"#\d{4}$", "", name).strip() or "みんな"
-      seen_participants.add(participant_id)
-      events.append({
-        "event_id": event_id,
+      raw_events.append({
+        "action": action,
         "message_id": str(msg.get("id") or ""),
         "participant_id": participant_id,
         "participant_name": name,
-        "event_at": event_at.isoformat(),
-        "channel_id": str(
-          cfg.get("target_channel_id") or ""),
+        "event_at": event_at,
       })
+  raw_events.sort(key=lambda e: (e["event_at"], e["message_id"]))
+  events = []
+  last_leave = {}
+  for index, raw in enumerate(raw_events):
+    pid = raw["participant_id"]
+    event_at = raw["event_at"]
+    age = (now - event_at).total_seconds()
+    if raw["action"] == "leave":
+      last_leave[pid] = raw
+      next_join = next((x for x in raw_events[index + 1:]
+          if x["participant_id"] == pid and x["action"] == "join"), None)
+      if next_join and (next_join["event_at"] - event_at).total_seconds() < instant:
+        continue
+      if age < farewell_delay or age > max_age:
+        continue
+      kind = "farewell"
+    else:
+      leave = last_leave.pop(pid, None)
+      if leave:
+        gap = (event_at - leave["event_at"]).total_seconds()
+        if gap < instant:
+          continue
+        kind = "return"
+      else:
+        kind = "join"
+      if age < -60 or age > max_age:
+        continue
+    event_id = f"{raw['message_id']}-{pid}"
+    if kind != "join":
+      event_id += f"-{kind}"
+    if event_id in done or pid in queued or f"{pid}:{kind}" in queued:
+      continue
+    if kind == "join":
+      greeted = last_greeted.get((pid, "join"))
+      if greeted is not None and (now - greeted).total_seconds() < cooldown:
+        continue
+    elif any((posted - event_at).total_seconds() >= -5
+        for posted in greeted_after.get((pid, kind), [])):
+      continue
+    events.append({
+      "event_id": event_id,
+      "message_id": raw["message_id"],
+      "participant_id": pid,
+      "participant_name": raw["participant_name"],
+      "event_at": event_at.isoformat(),
+      "channel_id": str(cfg.get("target_channel_id") or ""),
+      "vc_greeting_kind": kind,
+    })
   return events
 
-def voice_greeting_text(event):
-  name = str((event or {}).get("participant_name") or "みんな")
-  variants = (
-    f"{name}、いらっしゃい！るるだよ",
-    f"やっほ、{name}！ゆっくりしてってね",
-    f"{name}、来てくれたんだね！",
-    f"わあ、{name}だ！うれしいな",
-    f"{name}、こんにちは！おしゃべりしよ",
-    f"えへへ、{name}が来た！",
-    f"{name}、おかえり！",
-    f"ねえねえ{name}！",
-  )
-  seed=sum((i+1)*b for i,b in enumerate(str((event or {}).get("event_id") or "").encode()))
-  return variants[seed%len(variants)]
+def voice_greeting_choice(event, repo=None):
+  event = event or {}
+  kind = str(event.get("vc_greeting_kind") or "join")
+  if kind not in vocabulary.VC_GREETING_CATEGORIES:
+    kind = "join"
+  category = vocabulary.VC_GREETING_CATEGORIES[kind]
+  seed = str(event.get("event_id") or "")
+  try:
+    expression = vocabulary.mechanical_pick(
+        repo, category, seed=seed) if repo else None
+  except (OSError, ValueError):
+    expression = None
+  if not expression:
+    fallbacks = {
+      "join": ("{name}、いらっしゃい！るるだよ",
+               "やっほ、{name}！ゆっくりしてってね",
+               "{name}、来てくれたんだね！"),
+      "return": ("{name}、おかえり！",
+                 "おかえり、{name}！",
+                 "{name}、おかえりなさい！"),
+      "farewell": ("{name}、またね！",
+                   "またね、{name}！",
+                   "{name}、また会おうね、またね！"),
+    }
+    expression = fallbacks[kind][sum(seed.encode()) % len(fallbacks[kind])]
+  pid = str(event.get("participant_id") or "")
+  name = str(event.get("participant_name") or "みんな")
+  mention = f"<@{pid}>" if pid.isdigit() else name
+  text = expression.replace("{name}", mention)
+  if pid.isdigit() and mention not in text:
+    text = f"{mention}、{text}"
+  return {"text": text, "category": category,
+      "expression": expression, "vc_greeting_kind": kind}
+
+

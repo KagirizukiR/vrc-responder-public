@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components  # noqa: E402
 import dengon  # noqa: E402
 import phase_timing  # noqa: E402
+import vocabulary  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.environ.get("RESPONDER_REPO") or os.path.join(HERE, "..", ".."))
@@ -220,40 +221,51 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
   for root in roots:
     if not os.path.isdir(root):
       continue
+    paths = []
     for name in os.listdir(root):
-      if not name.endswith(".json"):
-        continue
+      path = os.path.join(root, name)
+      if name.endswith(".json"):
+        paths.append(path)
+      elif os.path.isdir(path):
+        paths.extend(os.path.join(path, x)
+            for x in os.listdir(path) if x.endswith(".json"))
+    for path in paths:
       try:
-        with open(os.path.join(root, name),
-             encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
           item = json.load(fh)
       except (OSError, ValueError):
         continue
       if item.get("vc_participant_id"):
-        queued_participants.add(
-          str(item["vc_participant_id"]))
+        queued_participants.add("{}:{}".format(
+          item["vc_participant_id"],
+          item.get("vc_greeting_kind") or "join"))
   events = components.voice_join_events(
     snapshot, config, ledger, now,
     queued_participant_ids=queued_participants)
   queued = 0
   os.makedirs(out_dir, exist_ok=True)
   for event in events:
+    choice = components.voice_greeting_choice(event, repo=repo)
     item = {
       "kind": "reply",
       "dedupe_key": f"reply:{event['event_id']}",
       "target_message_id": event["event_id"],
       "channel_id": event["channel_id"],
-      "content": components.voice_greeting_text(event),
+      "content": choice["text"],
       "reason": "random",
       "component": "post",
       "exempt_kind": "vc_greeting",
       "cap_exempt": True,
       "consecutive_exempt": True,
+      "mention_allowed": True,
       "created_at": now.isoformat(),
       "vc_participant_id": event["participant_id"],
       "vc_participant_name": event["participant_name"],
       "vc_event_message_id": event["message_id"],
       "vc_event_at": event["event_at"],
+      "vc_greeting_kind": choice["vc_greeting_kind"],
+      "vocab_category": choice["category"],
+      "vocab_expression": choice["expression"],
     }
     path = os.path.join(
       out_dir, f"reply-{event['event_id']}.json")
@@ -270,22 +282,14 @@ def queue_voice_greetings(snapshot_path, ledger_path, config_path,
   return queued
 
 def _record_greeting(repo, item, event, now):
-  path = os.path.join(repo, "responder", "state",
-            "vocabulary_usage.json")
   try:
-    usage = json.load(open(path, encoding="utf-8"))
+    vocabulary.record(repo, [{
+        "expression": item["vocab_expression"],
+        "category": item["vocab_category"],
+        "source_kind": "mechanical"}],
+        channel_id=event["channel_id"], now=now.isoformat())
   except (OSError, ValueError):
-    usage = []
-  expr = item["content"].replace(
-    event["participant_name"], "{name}", 1)
-  os.makedirs(os.path.dirname(path), exist_ok=True)
-  usage.append({"expression": expr,
-         "category": "VC挨拶-参加",
-         "channel_id": event["channel_id"],
-         "at": now.isoformat()})
-  with open(path, "w", encoding="utf-8") as fh:
-    json.dump(usage[-1000:], fh, ensure_ascii=False, separators=(",", ":"))
-    fh.write("\n")
+    pass
 
 def main():
   parser = argparse.ArgumentParser()

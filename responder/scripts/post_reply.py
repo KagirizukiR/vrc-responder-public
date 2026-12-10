@@ -92,8 +92,8 @@ def send_message(token, channel_id, content, target_id=None,
   url = f"{API_BASE}/channels/{channel_id}/messages"
   payload = {
     "content": content,
-    # 通常返信はメンション返しなし。返信・応答から投稿へ
-    # フォールバックする時だけ必要ならメンション可。
+    # 通常返信はメンション返しなし。VC挨拶・投稿フォールバック等、
+    # itemで明示許可された経路だけメンション可。
     "allowed_mentions": {"parse": ["users"] if mention_allowed else [],
                          "replied_user": True},
   }
@@ -731,7 +731,7 @@ def _main_locked():
         fallback = "forwarded_reply"
       elif kind == "transfer" or component == "post":
         bot_message_id = send_message(
-          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=True)
+          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=bool(item.get("mention_allowed")) or component == "post")
       else:
         try:
           bot_message_id = send_reply(
@@ -837,6 +837,8 @@ def _main_locked():
       **({k: item[k] for k in (
         "vc_participant_id", "vc_participant_name",
         "vc_event_message_id", "vc_event_at",
+        "vc_greeting_kind", "vocab_category",
+        "vocab_expression", "mention_allowed",
         "exempt_kind", "cap_exempt",
         "consecutive_exempt")
        if item.get(k)}),
