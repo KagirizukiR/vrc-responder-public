@@ -249,8 +249,19 @@ def _is_news_webhook_reply(msg, ref, news_webhook_channel_ids):
     ids = {str(x) for x in (news_webhook_channel_ids or [])}
     return channel_id in ids
 
+def transfer_post_ids(ledger):
+    """転送投稿のbot_message_id集合（ピン反応対象）。"""
+    return {str(p.get("bot_message_id")) for p in (ledger or {}).get("posts") or []
+            if p.get("bot_message_id") and (p.get("forward_to_channel_id") or "forward" in str(p.get("fallback") or ""))}
+
+def pin_kind(msg, ledger=None):
+    if (msg or {}).get("message_type") != 6: return None
+    if msg.get("reply_to_bot") or str(msg.get("referenced_message_id") or "") in transfer_post_ids(ledger):
+        return "pin_to_bot"
+    return "pin_to_note" if msg.get("reply_to_note") else None
+
 def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
-                 notes_webhook_id, news_webhook_channel_ids=None):
+                 notes_webhook_id, news_webhook_channel_ids=None, ledger=None):
     to_bot = bool(msg.get("reply_to_bot"))
     to_note = bool(msg.get("reply_to_note"))
     ref = msg.get("referenced_message")
@@ -270,7 +281,7 @@ def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
                                notes_webhook_id):
                 to_note = True
     if msg.get("message_type") == 6:
-        if to_bot:
+        if to_bot or str(msg.get("referenced_message_id") or "") in transfer_post_ids(ledger):
             return "pin_to_bot"
         if to_note:
             return "pin_to_note"
@@ -353,7 +364,7 @@ def recent_metadata_entries(snapshot, config, limits, now,
             str(notes_cfg.get("channel_id") or ""),
             str(notes_cfg.get("webhook_id") or ""),
             (config.get("response_module") or {}).get(
-                "news_webhook_channel_ids"))
+                "news_webhook_channel_ids"), ledger=ctx.get("ledger"))
         if kind is not None or components.flagless_response_detect(
                 msg, bot_id, _ml_crew_role_id(config)
                 )["classification"] != "none":
@@ -540,6 +551,7 @@ def build_collect_ctx(snapshot, ledger, config, limits, now,
         "target_channels": target_channels,
         "config_by_id": config_by_id,
         "channel_states": channel_states,
+        "ledger": ledger,
         "ledger_excluded": _ledger_excluded(snapshot, ledger,
                                             config, excluded_ids),
         "required_role_id": str(
@@ -879,6 +891,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
         if kind in ("pin_to_bot", "pin_to_note"):
             target["pin_to_bot"] = kind == "pin_to_bot"
             target["pin_to_note"] = kind == "pin_to_note"
+            target["pin_to_transfer"] = str(chosen.get("referenced_message_id") or "") in transfer_post_ids(ledger)
             target["pinned_message_id"] = (
                 str(chosen.get("referenced_message_id") or "")
                 or None)

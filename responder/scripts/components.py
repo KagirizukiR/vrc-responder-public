@@ -397,6 +397,20 @@ def response_forward_channel_id(message, config, kind=None):
   return ((config or {}).get("response_module") or {}).get(
       "forward_channel_id")
 
+def route_for_channel(channel_id, config, kind=None, component=None):
+  """snapshot未着地でもconfigだけで宛先を機械決定。対象channelは転送設定なしならその場。"""
+  if kind in ("pin_to_bot", "pin_to_note"):
+    return (str(channel_id), None)
+  channels={str(c.get("id")):c for c in (config or {}).get("channels",[]) if isinstance(c,dict)}
+  home=str(channel_id or "")
+  if home in channels:
+    dest=channels[home].get("reply_via_forward_channel_id")
+    return (home, str(dest) if dest else None)
+  if component=="response":
+    dest=((config or {}).get("response_module") or {}).get("forward_channel_id")
+    return (home, str(dest) if dest else None)
+  return (home, None)
+
 def transfer_route(message, config, kind=None, component=None,
                    content_less=False):
   dest = response_forward_channel_id(message, config, kind)

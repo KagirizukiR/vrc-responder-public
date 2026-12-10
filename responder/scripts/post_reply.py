@@ -736,6 +736,14 @@ def _main_locked():
     forward_to = str(item.get("forward_to_channel_id") or "")
     if kind != "reply":
       forward_to = ""
+    else:
+      # 既存queue含め最終段でconfig機械routeへ上書き（対象channel誤転送防止）
+      try:
+        import components as _components
+        _ch,_fw=_components.route_for_channel(channel_id,config,item.get("mention_kind"),component)
+        forward_to=_fw or ""
+      except Exception:
+        pass
     if not args.dry_run:
       intents[key] = {"at": now.isoformat(), "target": target,
           "channel_id": forward_to or channel_id}
