@@ -163,21 +163,20 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
     os.path.dirname(os.path.dirname(os.path.abspath(ledger_path))),
     "posted")
   archive_items = []
-  try:
-    names = [n for n in os.listdir(archive_dir)
-             if n.startswith("reply-") and n.endswith(".json")]
-    names.sort(key=lambda n: os.path.getmtime(
-      os.path.join(archive_dir, n)))
-    for name in names[-200:]:
-      if name.startswith("reply-") and name.endswith(".json"):
-        try:
-          with open(os.path.join(archive_dir, name),
-                    encoding="utf-8") as fh:
-            archive_items.append(json.load(fh))
-        except (OSError, ValueError):
-          continue
-  except OSError:
-    pass
+  # snapshot内bot返信の対象archiveだけ読む（全件走査回避）。
+  bot_id = str(config.get("bot_application_id") or "")
+  for m in snapshot.get("messages", []):
+    if str(m.get("author_id")) != bot_id:
+      continue
+    ref = str(m.get("referenced_message_id") or "")
+    if not ref:
+      continue
+    try:
+      with open(os.path.join(archive_dir, f"reply-{ref}.json"),
+                encoding="utf-8") as fh:
+        archive_items.append(json.load(fh))
+    except (OSError, ValueError):
+      continue
   def mutate(fresh):
     restored = components.reconcile_posted_archive(
       snapshot.get("messages", []), fresh, archive_items,
