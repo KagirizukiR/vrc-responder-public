@@ -85,13 +85,17 @@ def send_typing(token, channel_id, lane="primary"):
   except Exception:
     pass  # typing failure never blocks posting
 def send_message(token, channel_id, content, target_id=None,
-        guild_id=None, nonce_key=None, lane="primary"):
+        guild_id=None, nonce_key=None, lane="primary",
+        mention_allowed=False):
   egress_gateway.validate(content,channel_id,"discord",lane=lane)
   send_typing(token, channel_id, lane=lane)
   url = f"{API_BASE}/channels/{channel_id}/messages"
   payload = {
     "content": content,
-    "allowed_mentions": {"parse": [], "replied_user": True},
+    # 通常返信はメンション返しなし。返信・応答から投稿へ
+    # フォールバックする時だけ必要ならメンション可。
+    "allowed_mentions": {"parse": ["users"] if mention_allowed else [],
+                         "replied_user": True},
   }
   if nonce_key:
     payload["nonce"] = hashlib.sha256(
@@ -703,12 +707,12 @@ def _main_locked():
           if url not in plain:
             plain = f"{plain}\n対象: {url}"
         bot_message_id = send_message(
-          token, forward_to, plain, nonce_key=key, lane=item.get("lane") or "primary")
+          token, forward_to, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=True)
         posted_channel = forward_to
         fallback = "forwarded_reply"
       elif kind == "transfer" or component == "post":
         bot_message_id = send_message(
-          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary")
+          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=True)
       else:
         try:
           bot_message_id = send_reply(
@@ -734,7 +738,7 @@ def _main_locked():
              file=sys.stderr)
           try:
             bot_message_id = send_message(
-              token, channel_id, plain, nonce_key=key, lane=item.get("lane") or "primary")
+              token, channel_id, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=True)
             fallback = "plain_system_message"
           except urllib.error.HTTPError as exc2:
             forward_id = str(
@@ -751,7 +755,7 @@ def _main_locked():
                f"posting to forward channel",
                file=sys.stderr)
             bot_message_id = send_message(
-              token, forward_id, plain, nonce_key=key, lane=item.get("lane") or "primary")
+              token, forward_id, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=True)
             fallback = "plain_system_message_forwarded"
             posted_channel = forward_id
     except urllib.error.HTTPError as exc:
