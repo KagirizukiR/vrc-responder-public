@@ -9,6 +9,8 @@ import tempfile
 from collections import Counter as _Counter
 from datetime import datetime, timezone
 LIB_REL = os.path.join("responder", "permanent", "vocabulary.md")
+LIB_DIR_REL = os.path.join("responder", "permanent", "vocabulary")
+LIB_INDEX_REL = os.path.join(LIB_DIR_REL, "index.json")
 USAGE_REL = os.path.join("responder", "state", "vocabulary_usage.json")
 RECENT_LIMIT = 200
 PERIODIC_NOTE_CATEGORY = "ノート定期-まとめ文"
@@ -292,21 +294,49 @@ def style_guard(repo):
     "alternatives": alternatives[:6],
     "rule": "断言・機械的知性感を抑え純粋・可愛い・情緒的に。suppressは使わず代替で言い換える",
   }
-def load_library(repo):
-  path = os.path.join(repo, LIB_REL)
-  cats = {}
-  current = None
-  with open(path, encoding="utf-8") as fh:
-    for line in fh:
-      line = line.rstrip("\n")
-      if line.startswith("### "):
-        current = line[4:].strip()
-        cats.setdefault(current, [])
-      elif current and line.startswith("- "):
-        expr = line[2:].strip()
-        if expr:
-          cats[current].append(expr)
+def _category_file(category):
+  return hashlib.sha256(category.encode()).hexdigest()[:12] + ".md"
+def _parse_library(lines):
+  cats, current = {}, None
+  for line in lines:
+    line = line.rstrip("\n")
+    if line.startswith("### "):
+      current = line[4:].strip(); cats.setdefault(current, [])
+    elif current and line.startswith("- "):
+      expr = line[2:].strip()
+      if expr: cats[current].append(expr)
   return {k: v for k, v in cats.items() if v}
+def _load_index(repo):
+  try:
+    with open(os.path.join(repo, LIB_INDEX_REL), encoding="utf-8") as fh:
+      data = json.load(fh)
+    return data if isinstance(data.get("categories"), dict) else None
+  except (OSError, ValueError, AttributeError):
+    return None
+def load_library(repo, categories=None):
+  """索引があれば指定カテゴリの小ファイルだけ読む。旧単一ファイル互換。"""
+  index = _load_index(repo)
+  if index is None:
+    with open(os.path.join(repo, LIB_REL), encoding="utf-8") as fh:
+      lib = _parse_library(fh)
+    return ({c: lib[c] for c in categories if c in lib}
+            if categories else lib)
+  known = index["categories"]
+  targets = list(categories) if categories else list(known)
+  lib = {}
+  for cat in targets:
+    meta = known.get(cat)
+    if not meta: continue
+    path = os.path.join(repo, LIB_DIR_REL, meta["file"])
+    with open(path, encoding="utf-8") as fh:
+      lib.update(_parse_library(fh))
+  return {c: lib[c] for c in targets if lib.get(c)}
+def library_counts(repo):
+  index = _load_index(repo)
+  if index:
+    return {c: int(m.get("count") or 0)
+            for c, m in index["categories"].items()}
+  return {c: len(v) for c, v in load_library(repo).items()}
 def _load_usage(repo):
   path = os.path.join(repo, USAGE_REL)
   if not os.path.exists(path):
@@ -319,7 +349,7 @@ def _load_usage(repo):
     return []
 def mechanical_pick(repo, category, seed=None, recent_n=4):
   """機械挨拶用: 直近同カテゴリを避け使用頻度逆重みで1件抽出。"""
-  pool = load_library(repo).get(category) or []
+  pool = load_library(repo, [category]).get(category) or []
   if not pool:
     raise ValueError("unknown vocabulary category: " + category)
   usage = [u for u in _load_usage(repo)
@@ -339,17 +369,18 @@ def mechanical_pick(repo, category, seed=None, recent_n=4):
       candidates, weights=weights, k=1)[0]
 def sample(repo, categories=None, per_category=5, seed=None,
      recent_limit=RECENT_LIMIT, source_kind=None):
-  lib = load_library(repo)
+  counts = library_counts(repo)
+  lib = load_library(repo, categories)
   if categories:
-    unknown = [c for c in categories if c not in lib]
+    unknown = [c for c in categories if c not in counts]
     if unknown:
       raise ValueError(
         "unknown vocabulary categories: "
         + ", ".join(unknown)
-        + " (available: " + ", ".join(sorted(lib)) + ")")
+        + " (available: " + ", ".join(sorted(counts)) + ")")
     targets = list(categories)
   else:
-    targets = sorted(lib)
+    targets = sorted(counts); lib = load_library(repo, targets)
   if source_kind is None:
     source_kind = ("mechanical" if targets and all(
       infer_source_kind(c) == "mechanical" for c in targets)
@@ -391,8 +422,8 @@ def sample(repo, categories=None, per_category=5, seed=None,
     picked[cat] = chosen
   return {
     "categories": picked,
-    "library_size": sum(len(v) for v in lib.values()),
-    "category_count": len(lib),
+    "library_size": sum(counts.values()),
+    "category_count": len(counts),
     "recent_excluded": len(recent_set),
     "source_kind": source_kind,
     "style_guard": guard,
@@ -431,7 +462,7 @@ def periodic_note_template(repo, mode, opening):
   period = PERIODIC_NOTE_PERIODS.get(mode)
   if not period or not opening:
     return None
-  for template in load_library(repo).get(
+  for template in load_library(repo, [PERIODIC_NOTE_CATEGORY]).get(
       PERIODIC_NOTE_CATEGORY, []):
     if template.replace("{period}", period) == opening:
       return template
@@ -857,8 +888,7 @@ def apply_review(repo, proposals, now=None,
       reject("未知のaction")
   publish = []
   if accepted:
-    _rewrite_library(repo, lib, work)
-    publish.append(LIB_REL.replace(os.sep, "/"))
+    publish.extend(_rewrite_library(repo, lib, work))
   for item in rejected:
     prop = item["proposal"]
     if isinstance(prop, dict) and prop.get("action") == "add":
@@ -896,23 +926,38 @@ def apply_review(repo, proposals, now=None,
       "library_size": sum(len(v) for v in work.values()),
       "publish_paths": publish}
 def _rewrite_library(repo, before, after):
-  path = os.path.join(repo, LIB_REL)
-  with open(path, encoding="utf-8") as fh:
-    lines = fh.read().split("\n")
-  out, current, written = [], None, set()
-  for line in lines:
-    if line.startswith("### "):
-      current = line[4:].strip()
-      out.append(line)
-      if current in after and current not in written:
-        out.extend("- " + e for e in after[current])
-        written.add(current)
-      continue
-    if current in after and line.startswith("- "):
-      continue  # 旧箇条書きは差し替え済み
-    out.append(line)
-  with open(path, "w", encoding="utf-8") as fh:
-    fh.write("\n".join(out))
+  """変更カテゴリだけ小ファイルへ書き、索引と入口を更新。"""
+  folder = os.path.join(repo, LIB_DIR_REL)
+  os.makedirs(folder, exist_ok=True)
+  index = _load_index(repo)
+  changed = [c for c in after if before.get(c) != after[c]]
+  if index is None: changed = list(after)
+  paths = []
+  for cat in changed:
+    name = _category_file(cat)
+    with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+      fh.write("### " + cat + "\n" + "".join("- " + e + "\n" for e in after[cat]))
+    paths.append(os.path.join(LIB_DIR_REL, name).replace(os.sep, "/"))
+  data = {"categories": {c: {"file": _category_file(c), "count": len(v)}
+                         for c, v in after.items()}}
+  with open(os.path.join(repo, LIB_INDEX_REL), "w", encoding="utf-8") as fh:
+    json.dump(data, fh, ensure_ascii=False, indent=1); fh.write("\n")
+  with open(os.path.join(repo, LIB_REL), "w", encoding="utf-8") as fh:
+    fh.write("# ボキャブラリライブラリ（恒久モジュール）\n\n"
+             "カテゴリ別小ファイルは `vocabulary/`、索引は "
+             "`vocabulary/index.json`。必要なカテゴリだけ読む。\n")
+  return paths + [LIB_INDEX_REL.replace(os.sep, "/"),
+                  LIB_REL.replace(os.sep, "/")]
+def split_library(repo):
+  """旧単一ファイルからカテゴリ別へ移行し、欠落・重複を機械検証。"""
+  before = load_library(repo)
+  paths = _rewrite_library(repo, {}, before)
+  after = load_library(repo)
+  if before != after:
+    raise ValueError("vocabulary split verification failed")
+  return {"categories": len(after),
+          "expressions": sum(len(v) for v in after.values()),
+          "publish_paths": paths}
 def _review_signature(a):
   import hashlib
   p = [x["phrase"] for x in (a.get("phrase_bias") or {}).get(
