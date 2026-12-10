@@ -62,13 +62,20 @@ def transition(entry,to,reason=None,now_epoch=None):
  t=_epoch(now_epoch)
  if to=="queued" and (cur!="queued" or reason):
   entry["attempt"]=int(entry.get("attempt") or 1)+1
- entry["status"]=to;entry[to+"_epoch"]=t
- if to in _DEADLINE:entry["deadline_epoch"]=t+_DEADLINE[to]
+  entry["requeued_epoch"]=t
+ entry["status"]=to
+ if to!="queued" or not entry.get("queued_epoch"):
+  entry[to+"_epoch"]=t
+ if to=="queued":
+  # 旧heartbeatで即再stale化しない。120→240→480→900秒backoff。
+  entry["deadline_epoch"]=t+min(900,START_DEADLINE_S*
+   (2**min(3,max(0,int(entry.get("attempt") or 1)-2))))
+ elif to in _DEADLINE:entry["deadline_epoch"]=t+_DEADLINE[to]
  if to in ("started","progress"):entry["heartbeat_epoch"]=t
  if reason:entry["last_reason"]=str(reason)[:80]
  if to=="closed":
   entry["close_reason"]=reason if reason in CLOSE_REASONS else "closed_evidence"
-  entry["age_ms"]=age_ms(_queued_epoch(entry) or None,t)
+  entry["age_ms"]=age_ms(entry.get("woken_epoch") or _queued_epoch(entry) or None,t)
  return True
 def wake_ledger_update(path,target_id,to,reason=None,now_epoch=None,**fields):
  """wake_ledger 1件をlock下で遷移。失敗しても例外なし。"""

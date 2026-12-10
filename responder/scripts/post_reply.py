@@ -291,6 +291,18 @@ def _main_locked():
     entry["last_reason"] = reason
     attempts[target] = entry
     attempts_changed = True
+  def record_deferral(target, reason):
+    # cap/連続制限は送信失敗ではない。attempt上限へ数えずbackoffする。
+    nonlocal attempts_changed
+    entry = attempts.get(target) or {}
+    entry["deferrals"] = int(entry.get("deferrals", 0)) + 1
+    entry.setdefault("first_deferred_at", now.isoformat())
+    entry["last_deferred_at"] = now.isoformat()
+    entry["last_reason"] = "deferred_" + reason
+    entry["next_attempt_epoch"] = now.timestamp() + min(
+      900, 60 * (2 ** min(4, entry["deferrals"] - 1)))
+    attempts[target] = entry
+    attempts_changed = True
   def drop_attempt(target):
     nonlocal attempts_changed
     if target in attempts:
@@ -545,6 +557,7 @@ def _main_locked():
       b2 = cap_accounting.cap_status_b2(
         ledger, now, limits_cfg)
       if b2.get(f"{component}_blocked"):
+        record_deferral(attempt_key, "cap")
         print(f"skip {path}: hourly cap B2 ({component}, "
            f"counts={cap_counts}) reached; "
            f"will retry on a later sweep")
@@ -561,6 +574,7 @@ def _main_locked():
           minutes=cooldown_minutes)
       )
       if cooldown_blocked:
+        record_deferral(attempt_key, "cooldown")
         print(f"skip {path}: cooldown active "
            f"(last counted random reply at "
            f"{last_random.isoformat()}); "
@@ -605,6 +619,7 @@ def _main_locked():
               {})
       if (limit > 0 and trailing >= limit
           and chan_cfg.get("kind") != "voice"):
+        record_deferral(attempt_key, "consecutive")
         print(f"skip {path}: consecutive limit recheck "
            f"({trailing} trailing bot posts); "
            f"will retry on a later sweep")
