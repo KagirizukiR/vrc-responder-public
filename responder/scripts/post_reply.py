@@ -71,8 +71,8 @@ def save_json(path, data):
   os.replace(tmp, path)
 def H(token):
   return {"Authorization": f"Bot {token}", "Content-Type": "application/json", "User-Agent": "VRC-Responder"}
-def send_typing(token, channel_id):
-  egress_gateway.validate("",channel_id,"typing")
+def send_typing(token, channel_id, lane="primary"):
+  egress_gateway.validate("",channel_id,"typing",lane=lane)
   try:
     req = urllib.request.Request(f"{API_BASE}/channels/{channel_id}/typing", data=b"{}", headers=H(token), method="POST")
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -80,9 +80,9 @@ def send_typing(token, channel_id):
   except Exception:
     pass  # typing failure never blocks posting
 def send_message(token, channel_id, content, target_id=None,
-        guild_id=None, nonce_key=None):
-  egress_gateway.validate(content,channel_id,"discord")
-  send_typing(token, channel_id)
+        guild_id=None, nonce_key=None, lane="primary"):
+  egress_gateway.validate(content,channel_id,"discord",lane=lane)
+  send_typing(token, channel_id, lane=lane)
   url = f"{API_BASE}/channels/{channel_id}/messages"
   payload = {
     "content": content,
@@ -119,12 +119,12 @@ def send_message(token, channel_id, content, target_id=None,
         f"target={target_id} bot={body.get('id')}")
   return str(body["id"])
 def send_reply(token, channel_id, target_id, content,
-       guild_id=None, nonce_key=None):
+       guild_id=None, nonce_key=None, lane="primary"):
   return send_message(token, channel_id, content, target_id,
-            guild_id=guild_id, nonce_key=nonce_key)
-def add_reaction(token, channel_id, message_id, emoji):
-  egress_gateway.validate(emoji,channel_id,"reaction")
-  send_typing(token, channel_id)
+            guild_id=guild_id, nonce_key=nonce_key, lane=lane)
+def add_reaction(token, channel_id, message_id, emoji, lane="primary"):
+  egress_gateway.validate(emoji,channel_id,"reaction",lane=lane)
+  send_typing(token, channel_id, lane=lane)
   segment = urllib.parse.quote(str(emoji), safe="")
   url = (f"{API_BASE}/channels/{channel_id}/messages/"
      f"{message_id}/reactions/{segment}/@me")
@@ -457,7 +457,7 @@ def _main_locked():
         save_json(args.ledger, ledger)
       try:
         if not args.dry_run:
-          add_reaction(token, channel_id, target, emoji)
+          add_reaction(token, channel_id, target, emoji, lane=item.get("lane") or "primary")
       except urllib.error.HTTPError as exc:
         intents[key] = None; changed = True
         detail = http_error_detail(exc)
@@ -691,18 +691,18 @@ def _main_locked():
           if url not in plain:
             plain = f"{plain}\n対象: {url}"
         bot_message_id = send_message(
-          token, forward_to, plain, nonce_key=key)
+          token, forward_to, plain, nonce_key=key, lane=item.get("lane") or "primary")
         posted_channel = forward_to
         fallback = "forwarded_reply"
       elif kind == "transfer" or component == "post":
         bot_message_id = send_message(
-          token, channel_id, content, nonce_key=key)
+          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary")
       else:
         try:
           bot_message_id = send_reply(
             token, channel_id, target, content,
             guild_id=item.get("guild_id")
-            or config.get("guild_id"), nonce_key=key)
+            or config.get("guild_id"), nonce_key=key, lane=item.get("lane") or "primary")
         except urllib.error.HTTPError as exc:
           detail = http_error_detail(exc)
           if ("REPLIES_CANNOT_REPLY_TO_SYSTEM_MESSAGE"
@@ -722,7 +722,7 @@ def _main_locked():
              file=sys.stderr)
           try:
             bot_message_id = send_message(
-              token, channel_id, plain, nonce_key=key)
+              token, channel_id, plain, nonce_key=key, lane=item.get("lane") or "primary")
             fallback = "plain_system_message"
           except urllib.error.HTTPError as exc2:
             forward_id = str(
@@ -739,7 +739,7 @@ def _main_locked():
                f"posting to forward channel",
                file=sys.stderr)
             bot_message_id = send_message(
-              token, forward_id, plain, nonce_key=key)
+              token, forward_id, plain, nonce_key=key, lane=item.get("lane") or "primary")
             fallback = "plain_system_message_forwarded"
             posted_channel = forward_id
     except urllib.error.HTTPError as exc:
