@@ -99,6 +99,22 @@ def fetch_channel(token, channel_id, limit, before=None):
         path += f"&before={before}"
     return api_get(token, path)
 
+def fetch_plan_entry(token, entry):
+    raw_list = fetch_channel(token, entry["id"], entry["limit"])
+    # 長期候補は最新100件だけでは連続制限blocked宛先に偏る。
+    # reply scopeで上限到達したchannel/threadだけ、beforeで
+    # 旧履歴を1ページ追加取得する（mention_scanは増やさない）。
+    if entry["scope"] == "reply" and len(raw_list) >= entry["limit"]:
+        oldest = min((str(r.get("id")) for r in raw_list
+                      if r.get("id")), key=int, default=None)
+        if oldest:
+            older = fetch_channel(
+                token, entry["id"], entry["limit"], before=oldest)
+            for raw in older:
+                raw["_longterm_history"] = True
+            raw_list = raw_list + older
+    return raw_list
+
 def fetch_guild_id(token, channel_id):
     channel = api_get(token, f"/channels/{channel_id}")
     guild_id = channel.get("guild_id")
@@ -466,17 +482,17 @@ def main():
                                     f"{exc}"})
             print(f"WARNING: active threads fetch failed: {exc}",
                   file=sys.stderr)
-        for gc in guild_channels:
-            if gc["type"] not in THREAD_PARENT_TYPES:
-                continue
-            try:
-                # 長期候補が連続blocked宛先へ集中しないよう、
-                # 対象forumだけarchivedを深く取る。
-                archived = fetch_archived_public_threads(
+        # 長期候補が連続blocked宛先へ集中しないよう、対象forum
+        # だけarchivedを深く取る。取得は並列、結果はguild順。
+        parents = [gc for gc in guild_channels
+                   if gc["type"] in THREAD_PARENT_TYPES]
+        for gc, (archived, exc) in zip(parents, _parallel(
+                lambda gc: fetch_archived_public_threads(
                     token, gc["id"],
                     limit=100 if gc["id"] in target_ids else 25,
-                    pages=2 if gc["id"] in target_ids else 1)
-            except Exception as exc:  # noqa: BLE001
+                    pages=2 if gc["id"] in target_ids else 1),
+                parents)):
+            if exc is not None:
                 if gc["id"] in target_ids or \
                         gc["type"] in CONTAINER_TYPES:
                     errors.append({
@@ -515,37 +531,28 @@ def main():
 
     messages = []
     fetched_channels = []
+    seen_message_ids = set()
+    fetch_plan = list({entry["id"]: entry for entry in plan
+                       if not entry.get("container")}.values())
+    fetched = dict(zip(
+        (entry["id"] for entry in fetch_plan),
+        _parallel(lambda entry: fetch_plan_entry(token, entry),
+                  fetch_plan)))
     for entry in plan:
         cid = entry["id"]
         if entry.get("container"):
             fetched_channels.append(
                 fetched_channel(entry, 0, container=True))
             continue
-        try:
-            raw_list = fetch_channel(token, cid, entry["limit"])
-            # 長期候補は最新100件だけでは連続制限blocked宛先に偏る。
-            # reply scopeで上限到達したchannel/threadだけ、beforeで
-            # 旧履歴を1ページ追加取得する（mention_scanは増やさない）。
-            if entry["scope"] == "reply" and len(raw_list) >= entry["limit"]:
-                oldest = min((str(r.get("id")) for r in raw_list
-                              if r.get("id")), key=int, default=None)
-                if oldest:
-                    older = fetch_channel(
-                        token, cid, entry["limit"], before=oldest)
-                    for raw in older:
-                        raw["_longterm_history"] = True
-                    raw_list = raw_list + older
-        except urllib.error.HTTPError as exc:
+        raw_list, exc = fetched[cid]
+        if exc is not None:
+            detail = (f"HTTP {exc.code}"
+                      if isinstance(exc, urllib.error.HTTPError)
+                      else str(exc))
             errors.append({"channel_id": cid, "scope": entry["scope"],
-                           "error": f"HTTP {exc.code}"})
+                           "error": detail})
             print(f"WARNING: fetch {cid} ({entry['scope']}) failed: "
-                  f"HTTP {exc.code}", file=sys.stderr)
-            continue
-        except Exception as exc:  # noqa: BLE001
-            errors.append({"channel_id": cid, "scope": entry["scope"],
-                           "error": str(exc)})
-            print(f"WARNING: fetch {cid} ({entry['scope']}) failed: "
-                  f"{exc}", file=sys.stderr)
+                  f"{detail}", file=sys.stderr)
             continue
         # truncated_possible: 「長期候補なし」判定に使わない印
         fetched_channels.append(fetched_channel(
@@ -553,6 +560,9 @@ def main():
             truncated_possible=len(raw_list) >= entry["limit"]))
         thread = entry.get("thread")
         for raw in raw_list:
+            if str(raw.get("id")) in seen_message_ids:
+                continue
+            seen_message_ids.add(str(raw.get("id")))
             msg = normalise(
                 raw, bot_id, notes_ref, response_cfg,
                 (config.get("required_role") or {}).get("id"),
