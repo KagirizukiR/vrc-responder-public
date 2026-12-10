@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 MAX_WORKERS = 12
 # API上限100で頭打ちし要求/実効をfetch_scopeへ。保持48はworkflow側。
@@ -114,6 +114,171 @@ def fetch_plan_entry(token, entry):
                 raw["_longterm_history"] = True
             raw_list = raw_list + older
     return raw_list
+
+
+def _msg_ts(raw):
+    try:
+        return datetime.fromisoformat(
+            str(raw.get("timestamp")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+def _msg_author_id(raw):
+    return str(raw.get("author_id")
+               or (raw.get("author") or {}).get("id") or "")
+
+def _participant_candidate(raw, bot_id, excluded, config):
+    author = raw.get("author") or {}
+    if (str(raw.get("id")) in excluded or raw.get("webhook_id")
+            or raw.get("author_bot") or author.get("bot")
+            or _msg_author_id(raw) == str(bot_id)
+            or not (raw.get("content") or "").strip()):
+        return False
+    required = str(((config or {}).get("required_role") or {})
+                   .get("id") or "")
+    ml_crew = str(((config or {}).get("ml_crew_role") or {})
+                  .get("id") or "")
+    if "author_has_required_role" in raw or \
+            "author_has_ml_crew_role" in raw:
+        known = [raw.get("author_has_required_role"),
+                 raw.get("author_has_ml_crew_role")]
+        return any(v is True for v in known) or \
+            any(v is None for v in known)
+    member = raw.get("member")
+    if member is not None and (required or ml_crew):
+        roles = {str(r) for r in member.get("roles") or []}
+        return bool(roles & ({required, ml_crew} - {""}))
+    return True
+
+def _append_older(fetched, entry, older):
+    for raw in older:
+        raw["_longterm_history"] = True
+    raw_list, _exc, is_cached = fetched[entry["id"]]
+    fetched[entry["id"]] = (list(raw_list) + older, None, is_cached)
+
+def acquisition_return_pages(token, plan, fetched, config, bot_id,
+                             excluded_ids=(), max_rounds=3):
+    """台帳照合で全脱落したら取得へ帰還しbeforeで探す（1.4）。
+
+    snapshot有無に依らず取得内で再現する。候補が残る通常時は
+    取得を増やさず、全脱落時も最大3巡・上限到達channelだけ。"""
+    excluded = {str(x) for x in excluded_ids or ()}
+    errors, exhausted = [], set()
+    for round_no in range(max(0, int(max_rounds))):
+        if any(
+                entry.get("scope") == "reply"
+                and not entry.get("container")
+                and fetched.get(entry["id"], (None, 1, False))[1] is None
+                and any(_participant_candidate(
+                    raw, bot_id, excluded, config)
+                    for raw in fetched[entry["id"]][0] or [])
+                for entry in plan):
+            return errors, round_no
+        jobs = []
+        for entry in plan:
+            raw_list, exc, _cached = fetched.get(
+                entry["id"], (None, 1, False))
+            if (entry.get("container")
+                    or entry.get("scope") != "reply"
+                    or exc is not None or not raw_list
+                    or entry["id"] in exhausted
+                    or len(raw_list) < entry["limit"]):
+                continue
+            before = min((str(raw.get("id")) for raw in raw_list
+                          if raw.get("id")), key=int, default=None)
+            if before:
+                jobs.append((entry, before))
+        if not jobs:
+            return errors, round_no
+        results = _parallel(
+            lambda job: fetch_channel(
+                token, job[0]["id"], job[0]["limit"],
+                before=job[1]), jobs)
+        for (entry, _before), (older, exc) in zip(jobs, results):
+            if exc is not None:
+                errors.append({"channel_id": entry["id"],
+                               "scope": "reply", "error": str(exc)})
+                exhausted.add(entry["id"])
+                continue
+            older = older or []
+            if len(older) < entry["limit"]:
+                exhausted.add(entry["id"])
+            _append_older(fetched, entry, older)
+    return errors, max(0, int(max_rounds))
+
+def add_longterm_boundary_pages(token, plan, fetched, config,
+                                bot_id, now, excluded_ids=()):
+    """長期候補がblocked宛先へ集中する飢餓を機械的に外す。
+
+    未blocked宛先で長期帯の参加者候補が無いreply channelだけ、
+    168h境界（到達済みなら最古）より前の1ページを追加する。
+    全channel深掘りせず、snapshot間隔と取得量を守る。"""
+    by_id = {str(c.get("id")): c
+             for c in (config or {}).get("channels", [])}
+    excluded = {str(x) for x in excluded_ids or ()}
+    boundary = now - timedelta(hours=168)
+    blocked = {}
+    for entry in plan:
+        raw_list, exc, _cached = fetched.get(entry["id"], (None, 1, False))
+        if exc is not None or not raw_list:
+            continue
+        pairs = sorted((ts, raw) for raw in raw_list
+                       if (ts := _msg_ts(raw)) is not None)
+        if not pairs:
+            continue
+        trailing = 0
+        for _ts, raw in reversed(pairs):
+            if _msg_author_id(raw) != str(bot_id):
+                break
+            trailing += 1
+        home = str((entry.get("thread") or {}).get("parent_id")
+                   or entry["id"])
+        voice = (by_id.get(home) or {}).get("kind") == "voice"
+        blocked[entry["id"]] = bool(
+            not voice and trailing >= 2
+            and (now - pairs[-1][0]).total_seconds() < 24 * 3600)
+    jobs = []
+    for entry in plan:
+        if entry.get("container") or entry.get("scope") != "reply":
+            continue
+        raw_list, exc, _cached = fetched.get(entry["id"], (None, 1, False))
+        if exc is not None or not raw_list \
+                or len(raw_list) < entry["limit"]:
+            continue
+        home = str((entry.get("thread") or {}).get("parent_id")
+                   or entry["id"])
+        dest = str((by_id.get(home) or {}).get(
+            "reply_via_forward_channel_id") or entry["id"])
+        if blocked.get(dest):
+            continue
+        if any((_msg_ts(raw) or now) <= boundary
+               and _participant_candidate(raw, bot_id, excluded, config)
+               for raw in raw_list):
+            continue
+        stamps = [ts for raw in raw_list
+                  if (ts := _msg_ts(raw)) is not None]
+        if not stamps:
+            continue
+        if min(stamps) > boundary:
+            before = str(int((boundary.timestamp() * 1000
+                              - 1420070400000)) << 22)
+        else:
+            before = str(min(
+                (str(raw.get("id")) for raw in raw_list
+                 if raw.get("id")), key=int))
+        jobs.append((entry, before))
+    results = _parallel(
+        lambda job: fetch_channel(
+            token, job[0]["id"], job[0]["limit"], before=job[1]),
+        jobs)
+    errors = []
+    for (entry, _before), (older, exc) in zip(jobs, results):
+        if exc is not None:
+            errors.append({"channel_id": entry["id"],
+                           "scope": "reply", "error": str(exc)})
+            continue
+        _append_older(fetched, entry, older or [])
+    return errors
 
 def fetch_guild_id(token, channel_id):
     channel = api_get(token, f"/channels/{channel_id}")
@@ -606,6 +771,23 @@ def main():
         (entry["id"] for entry in to_fetch),
         ((raw, exc, False) for raw, exc in _parallel(
             lambda entry: fetch_plan_entry(token, entry), to_fetch)))))
+    # 台帳照合1.1-1.3の除外集合を正本から機械取得し、全脱落
+    # なら取得へ帰還してbeforeで探す（1.4、最大3巡）。
+    try:
+        with open(os.path.join(DATA, "state", "ledger.json"),
+                  encoding="utf-8") as fh:
+            _ledger = json.load(fh)
+        sys.path.insert(0, HERE)
+        import third_structure
+        _excluded = third_structure.ledger_excluded_ids_b2(_ledger)
+    except Exception:  # noqa: BLE001
+        _excluded = []
+    _return_errors, _return_rounds = acquisition_return_pages(
+        token, plan, fetched, config, bot_id, _excluded)
+    errors.extend(_return_errors)
+    errors.extend(add_longterm_boundary_pages(
+        token, plan, fetched, config, bot_id,
+        datetime.now(timezone.utc), _excluded))
     for entry in plan:
         cid = entry["id"]
         if entry.get("container"):
@@ -632,7 +814,8 @@ def main():
             if str(raw.get("id")) in seen_message_ids:
                 continue
             seen_message_ids.add(str(raw.get("id")))
-            msg = dict(raw) if is_cached else normalise(
+            msg = dict(raw) if is_cached and "author" not in raw \
+                else normalise(
                 raw, bot_id, notes_ref, response_cfg,
                 (config.get("required_role") or {}).get("id"),
                 (config.get("ml_crew_role") or {}).get("id"))
