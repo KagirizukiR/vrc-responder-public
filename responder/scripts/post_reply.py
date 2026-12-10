@@ -491,7 +491,7 @@ def _main_locked():
         intents[key] = {"at": now.isoformat(), "target": target,
                         "emojis": emojis}
         save_json(args.ledger, ledger)
-      transient = False
+      transient = False; perm_failed = 0; reacted_n = 0
       for emoji in emojis:
         try:
           if not args.dry_run:
@@ -501,7 +501,7 @@ def _main_locked():
           detail = http_error_detail(exc)
           if exc.code in PERMANENT_HTTP_CODES or exc.code == 400:
             ledger["reaction_failed_ids"].append(
-              f"{target}:{emoji}")
+              f"{target}:{emoji}"); perm_failed += 1
             changed = True
             print(f"ERROR reacting {path} {emoji}: {detail}; "
                f"recorded as permanent failure",
@@ -520,6 +520,7 @@ def _main_locked():
           transient = True
           failed = True
           continue
+        reacted_n += 1
         ledger["reacted_message_ids"].append(target)
         reacted.add(target)
         ledger["posts"].append({
@@ -539,7 +540,8 @@ def _main_locked():
       intents[key] = None
       if not transient:
         drop_attempt(attempt_key)
-        archive_file(args.archive_dir)
+        archive_file(args.failed_dir if perm_failed and not reacted_n
+                     else args.archive_dir)
       continue
     if not target or not channel_id or not content:
       print(f"WARNING: incomplete outbox file {path}; skipped")
