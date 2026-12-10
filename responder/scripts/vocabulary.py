@@ -295,7 +295,10 @@ def style_guard(repo):
     "rule": "断言・機械的知性感を抑え純粋・可愛い・情緒的に。suppressは使わず代替で言い換える",
   }
 def _category_file(category):
-  return hashlib.sha256(category.encode()).hexdigest()[:12] + ".md"
+  # 人間が見つけられるカテゴリ名ファイル。区切り文字だけ置換。
+  name = re.sub(r'[\\/:*?"<>|\s]+', '-', str(category)).strip('-')
+  return (name or hashlib.sha256(
+      category.encode()).hexdigest()[:12]) + ".md"
 def _parse_library(lines):
   cats, current = {}, None
   for line in lines:
