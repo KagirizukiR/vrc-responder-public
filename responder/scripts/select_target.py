@@ -728,7 +728,7 @@ def diversify_queue(queue, ledger, snapshot_by_id):
 
     return sorted(queue, key=key)
 
-WAKE_TARGET_MAX = 3
+WAKE_TARGET_MAX = 1  # 1 wake=1対象。同時処理はshard並列
 WORKER_CONTRACT = {
     "max_targets": WAKE_TARGET_MAX,
     "independent_packets": True,

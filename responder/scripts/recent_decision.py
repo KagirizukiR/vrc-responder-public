@@ -85,9 +85,8 @@ def decision_record(snapshot, result, fallback_allowed=True,
           dengon_due=None):
   targets = result.get("targets") or (
     [result["target"]] if result.get("target") else [])
-  # random max 3/wake; response single+immediate
-  if result.get("component") != "response":
-    targets = targets[:3]
+  # 1 wake=1対象。同時処理は予備shard並列で担保
+  targets = targets[:1]
   brief_targets = [
     {k: t.get(k) for k in TARGET_KEYS} for t in targets]
   fallback = bool(result.get("fallback_post")) and fallback_allowed
