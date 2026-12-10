@@ -384,41 +384,61 @@ def home_channel_id(message):
     msg.get("parent_id") if msg.get("is_thread")
     else msg.get("channel_id") or "")
 
-def response_forward_channel_id(message, config, kind=None):
-  """ピン感謝はその場。対象外応答と日記はざつだん！へ。"""
+def transfer_classification(component=None, kind=None, lane=None):
+  """話題転送=返信系(primary/fallback・定期・長期)+名指し、話題応答=応答系。"""
+  if kind in ("ruru_named", "ruru_named_ambiguous"):
+    return ("話題転送", "名指し")
+  if component == "response" or kind in (
+      "mention", "reply_to_bot", "reply_to_note", "reply_to_webhook",
+      "pin_to_bot", "pin_to_note", "dengon_ack", "action_request"):
+    return ("話題応答", "応答系")
+  if component in ("recent", "periodic", "longterm",
+                   "primary", "fallback") or (
+      lane in ("primary", "fallback")
+      and component in (None, "recent")):
+    return ("話題転送", "返信系")
+  return (None, None)
+
+def _forward_dest(home, config, kind=None, component=None, lane=None):
   if kind in ("pin_to_bot", "pin_to_note"):
     return None
-  home = home_channel_id(message)
   channels = {str(c.get("id")): c for c in
               (config or {}).get("channels", [])
               if isinstance(c, dict)}
   if home in channels:
     return channels[home].get("reply_via_forward_channel_id")
-  return ((config or {}).get("response_module") or {}).get(
-      "forward_channel_id")
+  name, _family = transfer_classification(component, kind, lane)
+  # 対象外は話題応答と名指し(話題転送)だけざつだん！へ。返信系はその場。
+  if name == "話題応答" or kind in (
+      "ruru_named", "ruru_named_ambiguous"):
+    return ((config or {}).get("response_module") or {}).get(
+        "forward_channel_id")
+  return None
 
-def route_for_channel(channel_id, config, kind=None, component=None):
+def response_forward_channel_id(message, config, kind=None,
+                                component=None, lane=None):
+  """ピン感謝はその場。対象外応答/名指しと日記はざつだん！へ。"""
+  return _forward_dest(home_channel_id(message), config,
+                       kind, component, lane)
+
+def route_for_channel(channel_id, config, kind=None, component=None,
+                      lane=None):
   """snapshot未着地でもconfigだけで宛先を機械決定。対象channelは転送設定なしならその場。"""
-  if kind in ("pin_to_bot", "pin_to_note"):
-    return (str(channel_id), None)
-  channels={str(c.get("id")):c for c in (config or {}).get("channels",[]) if isinstance(c,dict)}
-  home=str(channel_id or "")
-  if home in channels:
-    dest=channels[home].get("reply_via_forward_channel_id")
-    return (home, str(dest) if dest else None)
-  if component=="response":
-    dest=((config or {}).get("response_module") or {}).get("forward_channel_id")
-    return (home, str(dest) if dest else None)
-  return (home, None)
+  home = str(channel_id or "")
+  dest = _forward_dest(home, config, kind, component, lane)
+  return (home, str(dest) if dest else None)
 
 def transfer_route(message, config, kind=None, component=None,
-                   content_less=False):
-  dest = response_forward_channel_id(message, config, kind)
+                   content_less=False, lane=None):
+  dest = response_forward_channel_id(
+      message, config, kind, component, lane)
   required = bool(dest) and not content_less
+  name, family = transfer_classification(component, kind, lane)
   return {"required": required,
           "destination_channel_id": str(dest) if required else None,
           "suppress_forward_fallback": bool(content_less and dest),
-          "kind": kind, "component": component}
+          "kind": kind, "component": component, "lane": lane,
+          "transfer_component": name, "transfer_family": family}
 
 def channel_kind(message, config_by_id):
   configured = (config_by_id or {}).get(home_channel_id(message)) or {}
