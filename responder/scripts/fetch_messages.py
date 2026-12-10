@@ -129,15 +129,20 @@ def _msg_author_id(raw):
 
 def _participant_candidate(raw, bot_id, excluded, config):
     author = raw.get("author") or {}
-    if (str(raw.get("id")) in excluded or raw.get("webhook_id")
-            or raw.get("author_bot") or author.get("bot")
-            or _msg_author_id(raw) == str(bot_id)
-            or not (raw.get("content") or "").strip()):
-        return False
     required = str(((config or {}).get("required_role") or {})
                    .get("id") or "")
     ml_crew = str(((config or {}).get("ml_crew_role") or {})
                   .get("id") or "")
+    roles = {str(r) for r in
+             (raw.get("member") or {}).get("roles") or []}
+    ml_bot = bool(ml_crew and (raw.get("author_has_ml_crew_role")
+                                or ml_crew in roles))
+    if (str(raw.get("id")) in excluded or raw.get("webhook_id")
+            or ((raw.get("author_bot") or author.get("bot"))
+                and not ml_bot)
+            or _msg_author_id(raw) == str(bot_id)
+            or not (raw.get("content") or "").strip()):
+        return False
     if "author_has_required_role" in raw or \
             "author_has_ml_crew_role" in raw:
         known = [raw.get("author_has_required_role"),
@@ -149,6 +154,39 @@ def _participant_candidate(raw, bot_id, excluded, config):
         roles = {str(r) for r in member.get("roles") or []}
         return bool(roles & ({required, ml_crew} - {""}))
     return True
+
+def _dest_id(entry, by_id):
+    home = str((entry.get("thread") or {}).get("parent_id")
+               or entry["id"])
+    return str((by_id.get(home) or {}).get(
+        "reply_via_forward_channel_id") or entry["id"])
+
+def _blocked_map(plan, fetched, config, bot_id, now=None):
+    by_id = {str(c.get("id")): c
+             for c in (config or {}).get("channels", [])}
+    now = now or datetime.now(timezone.utc)
+    blocked = {}
+    for entry in plan:
+        raw_list, exc, _c = fetched.get(entry["id"], (None, 1, False))
+        if exc is not None or not raw_list:
+            continue
+        pairs = sorted(((ts, raw) for raw in raw_list
+                        if (ts := _msg_ts(raw)) is not None),
+                       key=lambda p: p[0])
+        if not pairs:
+            continue
+        trailing = 0
+        for _ts, raw in reversed(pairs):
+            if _msg_author_id(raw) != str(bot_id):
+                break
+            trailing += 1
+        home = str((entry.get("thread") or {}).get("parent_id")
+                   or entry["id"])
+        voice = (by_id.get(home) or {}).get("kind") == "voice"
+        blocked[entry["id"]] = bool(
+            not voice and trailing >= 2
+            and (now - pairs[-1][0]).total_seconds() < 24 * 3600)
+    return by_id, blocked
 
 def _append_older(fetched, entry, older):
     for raw in older:
@@ -164,10 +202,12 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
     取得を増やさず、全脱落時も最大3巡・上限到達channelだけ。"""
     excluded = {str(x) for x in excluded_ids or ()}
     errors, exhausted = [], set()
+    by_id, blocked = _blocked_map(plan, fetched, config, bot_id)
     for round_no in range(max(0, int(max_rounds))):
         if any(
                 entry.get("scope") == "reply"
                 and not entry.get("container")
+                and not blocked.get(_dest_id(entry, by_id))
                 and fetched.get(entry["id"], (None, 1, False))[1] is None
                 and any(_participant_candidate(
                     raw, bot_id, excluded, config)
@@ -180,6 +220,7 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
                 entry["id"], (None, 1, False))
             if (entry.get("container")
                     or entry.get("scope") != "reply"
+                    or blocked.get(_dest_id(entry, by_id))
                     or exc is not None or not raw_list
                     or entry["id"] in exhausted
                     or len(raw_list) < entry["limit"]):
@@ -213,30 +254,9 @@ def add_longterm_boundary_pages(token, plan, fetched, config,
     未blocked宛先で長期帯の参加者候補が無いreply channelだけ、
     168h境界（到達済みなら最古）より前の1ページを追加する。
     全channel深掘りせず、snapshot間隔と取得量を守る。"""
-    by_id = {str(c.get("id")): c
-             for c in (config or {}).get("channels", [])}
     excluded = {str(x) for x in excluded_ids or ()}
     boundary = now - timedelta(hours=168)
-    blocked = {}
-    for entry in plan:
-        raw_list, exc, _cached = fetched.get(entry["id"], (None, 1, False))
-        if exc is not None or not raw_list:
-            continue
-        pairs = sorted((ts, raw) for raw in raw_list
-                       if (ts := _msg_ts(raw)) is not None)
-        if not pairs:
-            continue
-        trailing = 0
-        for _ts, raw in reversed(pairs):
-            if _msg_author_id(raw) != str(bot_id):
-                break
-            trailing += 1
-        home = str((entry.get("thread") or {}).get("parent_id")
-                   or entry["id"])
-        voice = (by_id.get(home) or {}).get("kind") == "voice"
-        blocked[entry["id"]] = bool(
-            not voice and trailing >= 2
-            and (now - pairs[-1][0]).total_seconds() < 24 * 3600)
+    by_id, blocked = _blocked_map(plan, fetched, config, bot_id, now)
     jobs = []
     for entry in plan:
         if entry.get("container") or entry.get("scope") != "reply":
@@ -245,11 +265,7 @@ def add_longterm_boundary_pages(token, plan, fetched, config,
         if exc is not None or not raw_list \
                 or len(raw_list) < entry["limit"]:
             continue
-        home = str((entry.get("thread") or {}).get("parent_id")
-                   or entry["id"])
-        dest = str((by_id.get(home) or {}).get(
-            "reply_via_forward_channel_id") or entry["id"])
-        if blocked.get(dest):
+        if blocked.get(_dest_id(entry, by_id)):
             continue
         if any((_msg_ts(raw) or now) <= boundary
                and _participant_candidate(raw, bot_id, excluded, config)
