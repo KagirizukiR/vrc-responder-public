@@ -145,6 +145,28 @@ def add_reaction(token, channel_id, message_id, emoji, lane="primary"):
   with urllib.request.urlopen(req, timeout=30) as resp:
     resp.read()
   return None
+REACTION_MAX = 10
+def reaction_emojis(item, ledger):
+  """既付与・失敗済みを除き、合計最大10個までの未付与分。"""
+  target = str(item.get("target_message_id", ""))
+  requested = item.get("emojis") or (
+    [item.get("emoji")] if item.get("emoji") else [])
+  existing = {str(p.get("emoji")) for p in ledger.get("posts", [])
+              if p.get("kind") == "reaction"
+              and str(p.get("target_message_id")) == target
+              and p.get("emoji")}
+  failed = {str(x).split(":", 1)[1]
+            for x in ledger.get("reaction_failed_ids", [])
+            if ":" in str(x)
+            and str(x).split(":", 1)[0] == target}
+  out = []
+  for emoji in requested:
+    emoji = str(emoji or "").strip()
+    if emoji and emoji not in existing and emoji not in failed \
+            and emoji not in out:
+      out.append(emoji)
+  return out[:max(0, REACTION_MAX - len(existing))]
+
 def http_error_detail(exc):
   detail = f"HTTP {exc.code}"
   try:
@@ -382,10 +404,13 @@ def _main_locked():
         tags = ledger.setdefault("tags", {})
         tags[target] = third_structure.append_tag(
           tags.get(target, ""), "再返信済", now)
-    if key in posted_keys and not revival:
+    if key in posted_keys and not revival and kind != "reaction":
       print("already replied",target)
       intents[key] = None; archive_file(args.archive_dir)
       changed = True; continue
+    if intents.get(key) and kind == "reaction" and not args.dry_run:
+      # 同一emojiの再PUTは冪等。既付与はreaction_emojisで除く。
+      intents[key] = None; changed = True
     if intents.get(key) and not args.dry_run:
       existing = ""
       if kind != "reaction" and token:
@@ -422,20 +447,16 @@ def _main_locked():
         attempts_changed = True; archive_file(args.failed_dir)
         continue
     if kind == "reaction":
-      emoji = str(item.get("emoji") or "").strip()
-      if not target or not channel_id or not emoji:
+      emojis = reaction_emojis(item, ledger)
+      if not target or not channel_id or not (
+          item.get("emojis") or item.get("emoji")):
         print(f"WARNING: incomplete reaction file {path}; "
            f"skipped")
         continue
-      if target in reacted:
-        print(f"skip {path}: target {target} already "
-           f"reacted")
+      if not emojis:
+        print(f"skip {path}: reactions already applied or capped")
         drop_attempt(attempt_key)
-        continue
-      if key in failed_ids and not item.get("requeued_at"):
-        print(f"skip {path}: {key} previously failed; "
-           f"not retrying")
-        drop_attempt(attempt_key)
+        archive_file(args.archive_dir)
         continue
       try:
         r_created = parse_ts(str(item.get("created_at", "")))
@@ -467,62 +488,58 @@ def _main_locked():
           .get("attempts", 0)) >= 1
         or "requeued_at" in item)
       if not args.dry_run:
-        intents[key] = {"at": now.isoformat(), "target": target}
+        intents[key] = {"at": now.isoformat(), "target": target,
+                        "emojis": emojis}
         save_json(args.ledger, ledger)
-      try:
-        if not args.dry_run:
-          add_reaction(token, channel_id, target, emoji, lane=item.get("lane") or "primary")
-      except urllib.error.HTTPError as exc:
-        intents[key] = None; changed = True
-        detail = http_error_detail(exc)
-        if exc.code in PERMANENT_HTTP_CODES \
-            or exc.code == 400:
-          retire_file(ledger, failed_ids, attempts, path,
-                item, now, detail)
-          changed = True
-          attempts_changed = True
-          os.makedirs(args.failed_dir, exist_ok=True)
-          dest = os.path.join(
-            args.failed_dir, os.path.basename(path))
-          os.replace(path, dest)
-          print(f"ERROR reacting {path}: {detail}; "
-             f"recorded as permanent failure, "
-             f"archived to {dest}", file=sys.stderr)
+      transient = False
+      for emoji in emojis:
+        try:
+          if not args.dry_run:
+            add_reaction(token, channel_id, target, emoji,
+                         lane=item.get("lane") or "primary")
+        except urllib.error.HTTPError as exc:
+          detail = http_error_detail(exc)
+          if exc.code in PERMANENT_HTTP_CODES or exc.code == 400:
+            ledger["reaction_failed_ids"].append(
+              f"{target}:{emoji}")
+            changed = True
+            print(f"ERROR reacting {path} {emoji}: {detail}; "
+               f"recorded as permanent failure",
+               file=sys.stderr)
+            continue
+          print(f"ERROR reacting {path} {emoji}: {detail}",
+             file=sys.stderr)
+          record_attempt(attempt_key, f"send_error: {detail}")
+          transient = True
+          failed = True
           continue
-        print(f"ERROR reacting {path}: {detail}",
-           file=sys.stderr)
-        record_attempt(attempt_key, f"send_error: {detail}")
-        failed = True
-        continue
-      except Exception as exc:  # noqa: BLE001
-        intents[key] = None; changed = True
-        print(f"ERROR reacting {path}: {exc}",
-           file=sys.stderr)
-        record_attempt(attempt_key, f"send_error: {exc}")
-        failed = True
-        continue
-      drop_attempt(attempt_key)
-      intents[key] = None; posted_keys.add(key)
-      ledger["reacted_message_ids"].append(target)
-      reacted.add(target)
-      ledger["posts"].append({
-        "posted_at": now.isoformat(),
-        "kind": "reaction",
-        "dedupe_key": key,
-        "channel_id": channel_id,
-        "target_message_id": target,
-        "emoji": emoji,
-        "reason": item.get("reason", ""),
-        "component": item.get("component", ""),
-        "resend": bool(r_resend),
-        "dry_run": bool(args.dry_run),
-      })
-      changed = True
-      os.makedirs(args.archive_dir, exist_ok=True)
-      dest = os.path.join(
-        args.archive_dir, os.path.basename(path))
-      os.replace(path, dest)
-      print(f"reacted {emoji} to {target} in {channel_id}")
+        except Exception as exc:  # noqa: BLE001
+          print(f"ERROR reacting {path} {emoji}: {exc}",
+             file=sys.stderr)
+          record_attempt(attempt_key, f"send_error: {exc}")
+          transient = True
+          failed = True
+          continue
+        ledger["reacted_message_ids"].append(target)
+        reacted.add(target)
+        ledger["posts"].append({
+          "posted_at": now.isoformat(),
+          "kind": "reaction",
+          "dedupe_key": key,
+          "channel_id": channel_id,
+          "target_message_id": target,
+          "emoji": emoji,
+          "reason": item.get("reason", ""),
+          "component": item.get("component", ""),
+          "resend": bool(r_resend),
+          "dry_run": bool(args.dry_run),
+        })
+        changed = True
+        print(f"reacted {emoji} to {target} in {channel_id}")
+      intents[key] = None
+      if not transient:
+        drop_attempt(attempt_key)
+        archive_file(args.archive_dir)
       continue
     if not target or not channel_id or not content:
       print(f"WARNING: incomplete outbox file {path}; skipped")
