@@ -477,6 +477,28 @@ def extract_unflagged(ctx, unflagged):
         out.append((idx, ts, msg))
     return {"candidates": out, "kinds": kinds, "flagless": flagless}
 
+def _ledger_excluded(snapshot, ledger, config, excluded_ids=None):
+    excluded = components.ledger_excluded_ids(
+        ledger, excluded_ids=excluded_ids)
+    # ロール対応前の非人間却下は、ロール照合で候補へ戻す。
+    rejected = {str(x) for x in
+                (ledger or {}).get("rejected_message_ids") or []}
+    posted = {str(p.get("target_message_id")) for p in
+              (ledger or {}).get("posts") or []}
+    other = ({str(x) for x in
+              (ledger or {}).get("failed_message_ids") or []}
+             | posted)
+    replied = {str(x) for x in
+               (ledger or {}).get("replied_message_ids") or []}
+    for msg in snapshot.get("messages", []):
+        mid = str(msg.get("id"))
+        if (mid in rejected or mid in replied) \
+                and mid not in other and \
+                components.is_ml_crew_message(
+                    msg, _ml_crew_role_id(config)):
+            excluded.discard(mid)
+    return excluded
+
 def build_collect_ctx(snapshot, ledger, config, limits, now,
                       excluded_ids=None, max_age_hours=None):
     """高速照合振分/抽出の共有入力契約ctxを構築する。"""
@@ -512,8 +534,8 @@ def build_collect_ctx(snapshot, ledger, config, limits, now,
         "target_channels": target_channels,
         "config_by_id": config_by_id,
         "channel_states": channel_states,
-        "ledger_excluded": components.ledger_excluded_ids(
-            ledger, excluded_ids=excluded_ids),
+        "ledger_excluded": _ledger_excluded(snapshot, ledger,
+                                            config, excluded_ids),
         "required_role_id": str(
             (config.get("required_role") or {}).get("id") or ""),
         "now": now,

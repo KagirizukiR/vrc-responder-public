@@ -155,6 +155,40 @@ def nonhuman_rejection_ids(messages, bot_application_id="",
     out.append(str(msg["id"]))
   return out
 
+def reconcile_participant_ledger(messages, ledger,
+                                 bot_application_id="",
+                                 ml_crew_role_id=None, now=None):
+  """ロール追加・抽出条件変更時の過去台帳不整合を自走復旧。
+  機械学習媒体船員ロール該当の旧却下を除去し、実投稿なき
+  digest吸収 replied へ再返信可タグを付ける。名前/ID名指し禁止。"""
+  ml_ids = {str(m.get("id")) for m in messages or []
+            if is_ml_crew_message(m, ml_crew_role_id)}
+  rejected = ledger.get("rejected_message_ids") or []
+  revived = [str(x) for x in rejected if str(x) in ml_ids]
+  if revived:
+    ledger["rejected_message_ids"] = [
+      x for x in rejected if str(x) not in ml_ids]
+  posted = {str(p.get("target_message_id")) for p in
+            ledger.get("posts") or []}
+  tags = ledger.setdefault("tags", {})
+  revived_replied = []
+  try:
+    import third_structure
+  except ImportError:
+    third_structure = None
+  for mid in ledger.get("replied_message_ids") or []:
+    mid = str(mid)
+    if mid not in ml_ids or mid in posted:
+      continue
+    if third_structure and third_structure.re_replyable(ledger, mid):
+      continue
+    if third_structure:
+      tags[mid] = third_structure.append_tag(
+        tags.get(mid, ""), "再返信可", now or datetime.now())
+    revived_replied.append(mid)
+  return {"revived_rejected": revived,
+          "revived_replied": revived_replied}
+
 def has_required_role(message, required_role_id):
   if not required_role_id:
     return True

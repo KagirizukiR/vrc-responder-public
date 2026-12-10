@@ -44,8 +44,6 @@ def effective_priority(entry,now_epoch=None):
  base=int(entry.get("priority",1))
  wait=max(0.0,_epoch(now_epoch)-_queued_epoch(entry))
  return max(0,base-int(wait//AGING_S)) if wait else base
-def wake_sort_key(entry,now_epoch=None):
- return effective_priority(entry,now_epoch),_queued_epoch(entry)
 def new_wake_entry(target_id,wake_id=None,trace_id=None,component=None,
   priority=None,now_epoch=None,lane="primary"):
  t=_epoch(now_epoch)
