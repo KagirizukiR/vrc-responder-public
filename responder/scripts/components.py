@@ -331,6 +331,19 @@ def home_channel_id(message):
     msg.get("parent_id") if msg.get("is_thread")
     else msg.get("channel_id") or "")
 
+def response_forward_channel_id(message, config, kind=None):
+  """ピン感謝はその場。対象外応答と日記はざつだん！へ。"""
+  if kind in ("pin_to_bot", "pin_to_note"):
+    return None
+  home = home_channel_id(message)
+  channels = {str(c.get("id")): c for c in
+              (config or {}).get("channels", [])
+              if isinstance(c, dict)}
+  if home in channels:
+    return channels[home].get("reply_via_forward_channel_id")
+  return ((config or {}).get("response_module") or {}).get(
+      "forward_channel_id")
+
 def channel_kind(message, config_by_id):
   configured = (config_by_id or {}).get(home_channel_id(message)) or {}
   return "voice" if str(configured.get("kind") or "text") == "voice" \

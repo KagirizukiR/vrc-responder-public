@@ -642,14 +642,11 @@ def snapshot_coverage(snapshot):
         "未取得であり長期候補なしとは判定しない")
     return out
 
-def annotate_forward_target(target, config):
-    home_id = _home_channel_id(target)
-    for channel in config.get("channels", []):
-        if str(channel.get("id")) == home_id:
-            forward_id = channel.get("reply_via_forward_channel_id")
-            if forward_id:
-                target["forward_to_channel_id"] = str(forward_id)
-            break
+def annotate_forward_target(target, config, kind=None):
+    forward_id = components.response_forward_channel_id(
+        target, config, kind)
+    if forward_id:
+        target["forward_to_channel_id"] = str(forward_id)
     return target
 
 def _recent_random_posts(ledger, count=20):
@@ -854,8 +851,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if mentions and selection_mode not in ("periodic", "longterm"):
         ts, chosen = mentions[0]
         target, ctx = with_context(snapshot_by_id, chosen)
-        annotate_forward_target(target, config)
         kind = kinds[str(chosen.get("id"))]
+        annotate_forward_target(target, config, kind)
         target["component"] = "response"
         detect = components.flagless_response_detect(
             chosen, bot_id, _ml_crew_role_id(config))
