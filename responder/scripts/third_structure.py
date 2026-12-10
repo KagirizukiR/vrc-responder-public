@@ -70,7 +70,8 @@ def re_replyable(ledger, message_id):
   return not any(
       str(p.get("target_message_id")) == str(message_id)
       and p.get("kind", "reply") == "reply"
-      and parse_ts(p.get("posted_at")) > latest_dt
+      and p.get("posted_at")
+      and parse_ts(p["posted_at"]) > latest_dt
       for p in (ledger or {}).get("posts", []) if isinstance(p, dict))
 def note_eligible_tags(tags):
   return tag_count(tags, "ノート済") <= tag_count(tags, "再ノート可")
