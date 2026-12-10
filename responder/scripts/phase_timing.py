@@ -17,7 +17,7 @@ _TRANSITIONS={"queued":"queued delivered started progress closed",
  "delivered":"queued started progress closed",
  "started":"queued progress closed","progress":"queued progress closed"}
 _LEGACY=dict.fromkeys(("woken","fallback","wake"),"queued")
-_DEADLINE={"started":360,"progress":360,"queued":120,"delivered":120}
+_DEADLINE={"started":360,"progress":360,"queued":60,"delivered":60}
 def _queued_epoch(e):return float(e.get("queued_epoch") or e.get("woken_epoch") or 0)
 def _epoch(v):return time.time() if v is None else float(v)
 START_DEADLINE_S,PROGRESS_DEADLINE_S,AGING_S=120,360,180
@@ -44,6 +44,8 @@ def effective_priority(entry,now_epoch=None):
  base=int(entry.get("priority",1))
  wait=max(0.0,_epoch(now_epoch)-_queued_epoch(entry))
  return max(0,base-int(wait//AGING_S)) if wait else base
+def wake_sort_key(entry,now_epoch=None):
+ return (effective_priority(entry,now_epoch),_queued_epoch(entry))
 def new_wake_entry(target_id,wake_id=None,trace_id=None,component=None,
   priority=None,now_epoch=None,lane="primary"):
  t=_epoch(now_epoch)
@@ -65,9 +67,8 @@ def transition(entry,to,reason=None,now_epoch=None):
  if to!="queued" or not entry.get("queued_epoch"):
   entry[to+"_epoch"]=t
  if to=="queued":
-  # 旧heartbeatで即再stale化しない。120→240→480→900秒backoff。
-  entry["deadline_epoch"]=t+min(900,START_DEADLINE_S*
-   (2**min(3,max(0,int(entry.get("attempt") or 1)-2))))
+  # 再queueは60秒速達。backoffブレーキを置かない。
+  entry["deadline_epoch"]=t+60
  elif to in _DEADLINE:entry["deadline_epoch"]=t+_DEADLINE[to]
  if to in ("started","progress"):entry["heartbeat_epoch"]=t
  if reason:entry["last_reason"]=str(reason)[:80]
