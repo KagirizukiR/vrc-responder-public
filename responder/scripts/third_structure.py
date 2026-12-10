@@ -60,7 +60,18 @@ def tag_count(tags, name):
 def re_replyable(ledger, message_id):
   rec = ledger_records(ledger)
   tags = parse_tags(rec["tags"].get(str(message_id), ""))
-  return tag_count(tags, "再返信可") > tag_count(tags, "再返信済")
+  if tag_count(tags, "再返信可") <= tag_count(tags, "再返信済"):
+    return False
+  latest = max(t["at"] for t in tags if t["name"] == "再返信可")
+  latest_dt = datetime.strptime(
+      latest, "%Y/%m/%d/%H:%M:%S").replace(
+          tzinfo=timezone(timedelta(hours=9)))
+  # 旧台帳で再返信済未記録でも、タグ後の実投稿で消費済みと判定する。
+  return not any(
+      str(p.get("target_message_id")) == str(message_id)
+      and p.get("kind", "reply") == "reply"
+      and parse_ts(p.get("posted_at")) > latest_dt
+      for p in (ledger or {}).get("posts", []) if isinstance(p, dict))
 def note_eligible_tags(tags):
   return tag_count(tags, "ノート済") <= tag_count(tags, "再ノート可")
 def append_tag(text, name, now):

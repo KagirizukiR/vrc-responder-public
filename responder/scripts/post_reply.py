@@ -373,6 +373,11 @@ def _main_locked():
       archive_file(args.archive_dir); continue
     seen_keys.add(key)
     revival = kind == "reply" and third_structure.re_replyable(ledger, target)
+    def consume_revival():
+      if revival:
+        tags = ledger.setdefault("tags", {})
+        tags[target] = third_structure.append_tag(
+          tags.get(target, ""), "再返信済", now)
     if key in posted_keys and not revival:
       print("already replied",target)
       intents[key] = None; archive_file(args.archive_dir)
@@ -400,7 +405,7 @@ def _main_locked():
         else:
           ledger["replied_message_ids"].append(target)
           replied.add(target)
-        intents[key] = None; posted_keys.add(key)
+        intents[key] = None; posted_keys.add(key); consume_revival()
         changed = True; archive_file(args.archive_dir); continue
       if item.get("requeued_at"):
         # 明示再queue（egress遮断等、未送信が確定した失敗）は
@@ -672,7 +677,7 @@ def _main_locked():
       if existing:
         ledger["posts"].append({"posted_at":now.isoformat(),"kind":kind,"dedupe_key":key,"channel_id":channel_id,"target_message_id":target,"bot_message_id":existing,"reason":item.get("reason",""),"component":item.get("component",""),"resend":False,"dry_run":False,"recovered_existing":True,"exempt_kind":item.get("exempt_kind")})
         if target not in replied:ledger["replied_message_ids"].append(target);replied.add(target)
-        intents[key]=None;posted_keys.add(key);changed=True;archive_file(args.archive_dir);print("already posted on Discord",target);continue
+        intents[key]=None;posted_keys.add(key);consume_revival();changed=True;archive_file(args.archive_dir);print("already posted on Discord",target);continue
     fallback = ""
     posted_channel = channel_id
     forward_to = str(item.get("forward_to_channel_id") or "")
@@ -793,6 +798,7 @@ def _main_locked():
         if mid not in replied:
           ledger["replied_message_ids"].append(mid)
           replied.add(mid)
+    consume_revival()
     ledger["posts"].append({
       "posted_at": now.isoformat(),
       "kind": kind,
