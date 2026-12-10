@@ -701,6 +701,36 @@ def _main_locked():
         ledger["posts"].append({"posted_at":now.isoformat(),"kind":kind,"dedupe_key":key,"channel_id":channel_id,"target_message_id":target,"bot_message_id":existing,"reason":item.get("reason",""),"component":item.get("component",""),"resend":False,"dry_run":False,"recovered_existing":True,"exempt_kind":item.get("exempt_kind")})
         if target not in replied:ledger["replied_message_ids"].append(target);replied.add(target)
         intents[key]=None;posted_keys.add(key);consume_revival();changed=True;archive_file(args.archive_dir);print("already posted on Discord",target);continue
+    if item.get("exempt_kind") == "vc_greeting":
+      try:
+        _fresh = load_json(args.ledger, {})
+      except Exception:
+        _fresh = ledger
+      _pid = str(item.get("vc_participant_id") or "")
+      _kind = str(item.get("vc_greeting_kind") or "join")
+      try:
+        _event = parse_ts(item.get("vc_event_at"))
+      except (TypeError, ValueError):
+        _event = None
+      _dup = False
+      for _p in list(_fresh.get("posts", [])) + list(ledger.get("posts", [])):
+        if not _pid or str(_p.get("vc_participant_id") or "") != _pid:
+          continue
+        if str(_p.get("vc_greeting_kind") or "join") != _kind:
+          continue
+        if str(_p.get("target_message_id") or "") == target:
+          continue
+        try:
+          _pe = parse_ts(_p.get("vc_event_at") or _p.get("posted_at"))
+        except (TypeError, ValueError):
+          continue
+        if _event is not None and abs((_pe - _event).total_seconds()) <= 5:
+          _dup = True; break
+      if _dup:
+        intents[key] = None; posted_keys.add(key); changed = True
+        archive_file(args.archive_dir)
+        print(f"skip {path}: vc_greeting duplicate across lanes ({_pid}:{_kind})")
+        continue
     fallback = ""
     posted_channel = channel_id
     forward_to = str(item.get("forward_to_channel_id") or "")
