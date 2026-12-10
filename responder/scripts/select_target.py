@@ -370,57 +370,29 @@ def recent_metadata_entries(snapshot, config, limits, now,
     entries.sort(key=lambda e: (e.get("timestamp") or "", e["id"]))
     return entries
 
-def collect_candidates(snapshot, ledger, config, limits, now,
-                       excluded_ids=None, max_age_hours=None,timing=None):
-    target_channels = {str(c["id"]) for c in config.get("channels", [])}
-    stages = sorted(STAGE_BOUNDARIES_HOURS)
-    snapshot_by_id = {
-        str(m.get("id")): m for m in snapshot.get("messages", [])
-    }
-    bot_id = str(config.get("bot_application_id")
-                 or snapshot.get("bot_application_id") or "")
-    notes_cfg = config.get("notes") or {}
-    notes_channel_id = str(notes_cfg.get("channel_id") or "")
-    notes_webhook_id = str(notes_cfg.get("webhook_id") or "")
-    config_by_id = {
-        str(c.get("id")): c for c in config.get("channels", [])
-    }
-    channel_states = consecutive_channel_states(
-        snapshot, config, limits, now, bot_id,
-        ignore_message_ids=cap_accounting
-        .consecutive_exempt_bot_message_ids(ledger))
-    kinds = {}
-
-    ledger_excluded = components.ledger_excluded_ids(
-        ledger, excluded_ids=excluded_ids)
-    rejected_ids = {str(x) for x in (excluded_ids or [])}
-    required_role_id = str(
-        (config.get("required_role") or {}).get("id") or ""
-    )
-    bound = stages[-1] if max_age_hours is None else max_age_hours
-    max_start = (None if bound == float("inf")
-                 else now - timedelta(hours=bound))
-    empty_cutoff_raw = (config.get("response_module") or {}).get(
-        "empty_content_trigger_cutoff")
-    try:
-        empty_content_cutoff = (
-            parse_ts(empty_cutoff_raw) if empty_cutoff_raw else None)
-    except (TypeError, ValueError, AttributeError):
-        empty_content_cutoff = None
-    candidates = []
-    if timing:timing.mark("collate")
-    for msg in snapshot.get("messages", []):
+def fast_collate_route(ctx):
+    """高速照合振分モジュール（STB内）。
+    入力: ctx{messages,snapshot_by_id,config,bot_id,notes_channel_id,
+      notes_webhook_id,target_channels,ledger_excluded,now,
+      empty_content_cutoff}
+    出力: {flagged:[(idx,ts,msg,kind)], unflagged:[(idx,msg)], kinds}
+    台帳照合とフラグあり/なし振分のみ。抽出条件は扱わない。"""
+    config=ctx["config"]; now=ctx["now"]
+    flagged=[]; unflagged=[]; kinds={}
+    for idx,msg in enumerate(ctx["messages"]):
         kind = mention_kind(
-            msg, snapshot_by_id, bot_id, notes_channel_id,
-            notes_webhook_id,
+            msg, ctx["snapshot_by_id"], ctx["bot_id"],
+            ctx["notes_channel_id"], ctx["notes_webhook_id"],
             (config.get("response_module") or {}).get(
                 "news_webhook_channel_ids"))
         pin_trigger = kind in ("pin_to_bot", "pin_to_note")
         if pin_trigger:
             if (msg.get("author_bot") or msg.get("webhook_id")
-                    or str(msg.get("author_id") or "") == bot_id):
+                    or str(msg.get("author_id") or "") == ctx["bot_id"]):
                 continue
-        elif not _is_participant_message(msg, config):
+        elif kind is not None and not _is_participant_message(msg, config):
+            continue
+        if str(msg.get("id")) in ctx["ledger_excluded"]:
             continue
         home_id = msg.get("parent_id") if msg.get("is_thread") \
             else msg.get("channel_id")
@@ -430,13 +402,12 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             context=_action_context(msg))
         dengon_ack = (
             kind is None
-            and str(home_id) in target_channels
+            and str(home_id) in ctx["target_channels"]
             and (scope is None or scope == "reply")
             and action_route.get("requested"))
-        if kind is None and not dengon_ack and \
-                not _participant_role_ok(msg, config, required_role_id):
-            continue
-        if str(msg.get("id")) in ledger_excluded:
+        if kind is None and not dengon_ack:
+            unflagged.append((idx, msg)); continue
+        if not pin_trigger and not _is_participant_message(msg, config):
             continue
         try:
             ts = parse_ts(msg["timestamp"])
@@ -444,12 +415,8 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             continue
         if dengon_ack and ts < now - timedelta(
                 hours=DENGON_ACK_MAX_AGE_HOURS):
-            dengon_ack = False
-            if not _participant_role_ok(msg, config, required_role_id):
-                continue
-        if ts > now or (kind is None and not dengon_ack
-                        and max_start is not None
-                        and ts < max_start):
+            unflagged.append((idx, msg)); continue
+        if ts > now:
             continue
         if pin_trigger:
             try:
@@ -461,35 +428,116 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             if ts < now - timedelta(minutes=pin_max_age):
                 continue
         if not (msg.get("content") or "").strip():
-            if kind is None and not has_image_attachment(msg):
+            cutoff = ctx["empty_content_cutoff"]
+            if kind is not None and not pin_trigger \
+                    and cutoff is not None and ts < cutoff:
                 continue
-            if (kind is not None and not pin_trigger
-                    and empty_content_cutoff is not None
-                    and ts < empty_content_cutoff):
-                continue
-        if kind is not None or dengon_ack:
-            kinds[str(msg.get("id"))] = kind or (
-                "dengon_ack" if is_dengon_candidate(msg)
-                else "action_request")
-            candidates.append((ts, msg))
+        resolved = kind or ("dengon_ack" if is_dengon_candidate(msg)
+                            else "action_request")
+        kinds[str(msg.get("id"))] = resolved
+        flagged.append((idx, ts, msg, resolved))
+    return {"flagged": flagged, "unflagged": unflagged, "kinds": kinds}
+
+def extract_unflagged(ctx, unflagged):
+    """抽出モジュール（STB内、フラグなしのみ）。
+    入力: ctx{config,target_channels,config_by_id,channel_states,
+      required_role_id,now,max_start}, unflagged:[(idx,msg)]
+    出力: [(idx,ts,msg)] 参加者・ロール・チャンネル・scope・
+      連続制限・年齢・本文条件を適用。"""
+    config=ctx["config"]; now=ctx["now"]; out=[]
+    for idx,msg in unflagged:
+        if not _is_participant_message(msg, config):
+            continue
+        if not _participant_role_ok(
+                msg, config, ctx["required_role_id"]):
+            continue
+        try:
+            ts = parse_ts(msg["timestamp"])
+        except (KeyError, ValueError, TypeError, AttributeError):
+            continue
+        if ts > now or (ctx["max_start"] is not None
+                        and ts < ctx["max_start"]):
+            continue
+        if not (msg.get("content") or "").strip() \
+                and not has_image_attachment(msg):
             continue
         home_id = msg.get("parent_id") if msg.get("is_thread") \
             else msg.get("channel_id")
-        if str(home_id) not in target_channels:
+        if str(home_id) not in ctx["target_channels"]:
             continue
         scope = msg.get("scope")
         if scope is not None and scope != "reply":
             continue
-        home_cfg = config_by_id.get(str(home_id)) or {}
+        home_cfg = ctx["config_by_id"].get(str(home_id)) or {}
         dest_id = str(home_cfg.get("reply_via_forward_channel_id")
                       or msg.get("channel_id") or "")
-        state = channel_states.get(dest_id)
+        state = ctx["channel_states"].get(dest_id)
         if state and state.get("blocked"):
             continue
-        candidates.append((ts, msg))
+        out.append((idx, ts, msg))
+    return out
 
+def build_collect_ctx(snapshot, ledger, config, limits, now,
+                      excluded_ids=None, max_age_hours=None):
+    """高速照合振分/抽出の共有入力契約ctxを構築する。"""
+    target_channels = {str(c["id"]) for c in config.get("channels", [])}
+    stages = sorted(STAGE_BOUNDARIES_HOURS)
+    snapshot_by_id = {
+        str(m.get("id")): m for m in snapshot.get("messages", [])
+    }
+    bot_id = str(config.get("bot_application_id")
+                 or snapshot.get("bot_application_id") or "")
+    notes_cfg = config.get("notes") or {}
+    config_by_id = {
+        str(c.get("id")): c for c in config.get("channels", [])
+    }
+    channel_states = consecutive_channel_states(
+        snapshot, config, limits, now, bot_id,
+        ignore_message_ids=cap_accounting
+        .consecutive_exempt_bot_message_ids(ledger))
+    bound = stages[-1] if max_age_hours is None else max_age_hours
+    empty_cutoff_raw = (config.get("response_module") or {}).get(
+        "empty_content_trigger_cutoff")
+    try:
+        empty_content_cutoff = (
+            parse_ts(empty_cutoff_raw) if empty_cutoff_raw else None)
+    except (TypeError, ValueError, AttributeError):
+        empty_content_cutoff = None
+    ctx = {
+        "messages": snapshot.get("messages", []),
+        "snapshot_by_id": snapshot_by_id, "config": config,
+        "bot_id": bot_id,
+        "notes_channel_id": str(notes_cfg.get("channel_id") or ""),
+        "notes_webhook_id": str(notes_cfg.get("webhook_id") or ""),
+        "target_channels": target_channels,
+        "config_by_id": config_by_id,
+        "channel_states": channel_states,
+        "ledger_excluded": components.ledger_excluded_ids(
+            ledger, excluded_ids=excluded_ids),
+        "required_role_id": str(
+            (config.get("required_role") or {}).get("id") or ""),
+        "now": now,
+        "max_start": (None if bound == float("inf")
+                      else now - timedelta(hours=bound)),
+        "empty_content_cutoff": empty_content_cutoff,
+    }
+    return ctx, stages, snapshot_by_id, channel_states
+
+def collect_candidates(snapshot, ledger, config, limits, now,
+                       excluded_ids=None, max_age_hours=None,timing=None):
+    """STB内一巡: 高速照合振分 -> 抽出（フラグなしのみ）。"""
+    ctx, stages, snapshot_by_id, channel_states = build_collect_ctx(
+        snapshot, ledger, config, limits, now,
+        excluded_ids=excluded_ids, max_age_hours=max_age_hours)
+    if timing:timing.mark("collate")
+    routed = fast_collate_route(ctx)
     if timing:timing.mark("extract")
-    return candidates, kinds, snapshot_by_id, stages, channel_states
+    extracted = extract_unflagged(ctx, routed["unflagged"])
+    merged = sorted(
+        [(idx, ts, msg) for idx, ts, msg, _k in routed["flagged"]]
+        + extracted, key=lambda e: e[0])
+    candidates = [(ts, msg) for _idx, ts, msg in merged]
+    return candidates, routed["kinds"], snapshot_by_id, stages, channel_states
 
 def _stage_of(ts, stages, now):
     for hours in stages:
