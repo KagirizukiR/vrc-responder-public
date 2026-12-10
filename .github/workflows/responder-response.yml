@@ -35,15 +35,10 @@ jobs:
             responder
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-      - name: Fetch snapshot (response)
-        working-directory: data
-        env:
-          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/fetch_messages.py --suffix response
       - name: Compute response decision
         working-directory: data
         run: |
-          SNAPSHOT=$(ls responder/inbox/snapshot-*-response.json | tail -n 1)
+          SNAPSHOT=$(ls responder/inbox/snapshot-*.json | tail -n 1)
           echo "snapshot: $SNAPSHOT"
           mkdir -p $(dirname responder/response/decision.json)
           RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes recent --output responder/response/decision.json --no-side-effects
@@ -52,9 +47,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          SNAPSHOT=$(ls responder/inbox/snapshot-*-response.json | tail -n 1)
+          SNAPSHOT=$(ls responder/inbox/snapshot-*.json | tail -n 1)
           true
-          git add "$SNAPSHOT" responder/response/decision.json 
+          git add responder/response/decision.json 
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
           git commit -m "Responder response decision [skip ci]"
           for attempt in 1 2 3 4 5 6 7 8; do
@@ -64,13 +59,11 @@ jobs:
             if ! git rebase origin/main; then
               git rebase --abort || true
               rm -rf /tmp/keep && mkdir /tmp/keep
-              cp "$SNAPSHOT" /tmp/keep/ || true
               cp responder/response/decision.json /tmp/keep/decision.json
               git reset --hard origin/main
               mkdir -p responder/inbox $(dirname responder/response/decision.json)
-              cp /tmp/keep/snapshot-*.json responder/inbox/ || true
               cp /tmp/keep/decision.json responder/response/decision.json
-              git add responder/inbox responder/response/decision.json
+              git add responder/response/decision.json
               git diff --cached --quiet || git commit -m "Responder response decision [skip ci]"
             fi
             sleep $((attempt * 2))
