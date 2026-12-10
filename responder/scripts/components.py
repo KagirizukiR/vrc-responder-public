@@ -32,23 +32,76 @@ def metadata_projection(message, keys=None):
     if key in msg and key not in forbidden
   }
 
-def is_human_message(message, bot_application_id=""):
+def has_role(message, role_id, flag_key):
   msg = _dict(message)
-  if msg.get("author_bot") or msg.get("webhook_id"):
+  if isinstance(msg.get(flag_key), bool):
+    return msg[flag_key]
+  roles = msg.get("author_roles")
+  if isinstance(roles, bool):
+    return False
+  return bool(role_id) and str(role_id) in {str(r) for r in roles or []}
+
+def is_ml_crew_message(message, ml_crew_role_id=None):
+  # 機械学習媒体船員ロール保有botのみ。名前・author IDでは判定しない。
+  msg = _dict(message)
+  return bool(msg.get("author_bot")) and not msg.get("webhook_id") \
+    and has_role(msg, ml_crew_role_id, "author_has_ml_crew_role")
+
+def is_participant_message(message, bot_application_id="",
+                           ml_crew_role_id=None):
+  # 抽出対象は「人間と@機械学習媒体船員のみ」。るる自身/webhook除外。
+  msg = _dict(message)
+  if msg.get("webhook_id"):
     return False
   message_type = msg.get("message_type")
   if message_type is not None and message_type not in (0, 19):
     return False
-  return str(msg.get("author_id")) != str(bot_application_id or "")
+  if str(msg.get("author_id")) == str(bot_application_id or ""):
+    return False
+  if not msg.get("author_bot"):
+    return True
+  return is_ml_crew_message(msg, ml_crew_role_id)
 
-def human_extract(messages, bot_application_id=""):
+def participant_extract(messages, bot_application_id="",
+                        ml_crew_role_id=None):
   return [
     msg for msg in (messages or [])
-    if is_human_message(msg, bot_application_id)
+    if is_participant_message(msg, bot_application_id, ml_crew_role_id)
   ]
 
+human_extract = participant_extract
+
+# 「るる」名指し機械判定: 文に含まれるだけでは名指しでない。
+_RURU_REQUEST = (
+  r"(?:これ|それ|あれ|やって|やっといて|聞いて|見て|教えて|"
+  r"お願い|頼む|確認|来て|答えて|返事|手伝って|助けて|"
+  r"ありがとう|おはよう|こんにちは|こんばんは|やっほ|いる\?|"
+  r"いる？|聞こえる|大丈夫)")
+_RURU_NAMED = re.compile(
+  r"(?:^|[\s、。！？!?・…「『（(]|ねえ|おい|あの|ちょっと)"
+  r"るる(?:ちゃん|さん)?(?:ー+|〜+)?"
+  r"(?:$|[\s、。！？!?・…」』）)]"
+  r"|(?=" + _RURU_REQUEST + r")"
+  r"|[\s、。！？!?・…]*(?=" + _RURU_REQUEST + r")"
+  r"|(?=[\u4e00-\u9fff]{1,4}して))")
+
+def ruru_named(content):
+  # るるむ/るるあ等の複合・るるが/は等の言及は負例として落とす。
+  text = str(content or "")
+  for m in re.finditer("るる", text):
+    tail = text[m.end():]
+    if tail[:1] in ("む", "あ", "が", "は", "を", "に", "の",
+                    "と", "も", "へ", "で", "か", "だ", "っ"):
+      continue
+    if text[m.start()-1:m.start()] in ("「", "『") \
+        and tail[:1] in ("」", "』") and len(tail) > 1:
+      continue  # 引用・メタ言及
+    if _RURU_NAMED.search(text[max(0, m.start()-4):m.end()+16]):
+      return True
+  return False
+
 def nonhuman_rejection_ids(messages, bot_application_id="",
-             target_channel_ids=None):
+             target_channel_ids=None, ml_crew_role_id=None):
   targets = ({str(c) for c in target_channel_ids}
        if target_channel_ids is not None else None)
   out = []
@@ -56,6 +109,8 @@ def nonhuman_rejection_ids(messages, bot_application_id="",
     if not isinstance(msg, dict) or not msg.get("id"):
       continue
     if not msg.get("author_bot") or msg.get("webhook_id"):
+      continue
+    if is_ml_crew_message(msg, ml_crew_role_id):
       continue
     if str(msg.get("author_id")) == str(bot_application_id or ""):
       continue
@@ -80,6 +135,11 @@ def has_required_role(message, required_role_id):
   if isinstance(roles, bool):
     return roles
   return str(required_role_id) in {str(r) for r in roles or []}
+
+def participant_role_ok(message, required_role_id, ml_crew_role_id=None):
+  # 認証持ち人間、または機械学習媒体船員ロール保有bot。
+  return is_ml_crew_message(message, ml_crew_role_id) or \
+    has_required_role(message, required_role_id)
 
 def role_extract(messages, required_role_id, exempt_ids=None):
   exempt = {str(x) for x in (exempt_ids or [])}
@@ -232,8 +292,11 @@ def consecutive_channel_states(snapshot, config, limits, now, bot_id,
       "reply_target": home_channel_id(latest) in config_by_id,
       "trailing_bunshin_posts": trailing,
       "limit": limit if limit > 0 else None,
+      # 連続制限は直近の連投防止。最終投稿が24h以上前なら
+      # 休眠チャネルの長期候補を永久に飢餓させない。
       "blocked": bool(
-        kind == "text" and limit > 0 and trailing >= limit),
+        kind == "text" and limit > 0 and trailing >= limit
+        and (now - pairs[-1][0]).total_seconds() < 24 * 3600),
     }
   return states
 

@@ -267,7 +267,7 @@ def reply_flags(ref, bot_id, notes_ref, news_webhook_channel_ids=None):
     return flags
 
 def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
-              required_role_id=None):
+              required_role_id=None, ml_crew_role_id=None):
     author = raw.get("author", {})
     mentions = raw.get("mentions", []) or []
     content = raw.get("content", "") or ""
@@ -298,6 +298,11 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
             {str(r) for r in (member.get("roles") or [])}
             if raw.get("member") is not None
             and required_role_id else None),
+        "author_has_ml_crew_role": (
+            str(ml_crew_role_id) in
+            {str(r) for r in (member.get("roles") or [])}
+            if raw.get("member") is not None
+            and ml_crew_role_id else None),
         "author_roles": (
             None if raw.get("member") is None else []),
         "content": content,
@@ -505,7 +510,8 @@ def main():
         for raw in raw_list:
             msg = normalise(
                 raw, bot_id, notes_ref, response_cfg,
-                (config.get("required_role") or {}).get("id"))
+                (config.get("required_role") or {}).get("id"),
+                (config.get("ml_crew_role") or {}).get("id"))
             msg["channel_id"] = cid  # trust the plan over the payload
             msg["channel_name"] = entry["name"]
             msg["scope"] = entry["scope"]
@@ -532,6 +538,8 @@ def main():
             and "author_roles" in m}
         req_id = str((config.get("required_role")
                       or {}).get("id") or "")
+        ml_id = str((config.get("ml_crew_role")
+                     or {}).get("id") or "")
         missing = sorted(missing)
         member_fallback_count = len(missing)
         roles_by_user = {}
@@ -546,9 +554,11 @@ def main():
         for msg in messages:
             if msg.get("author_roles") is None and \
                     "author_roles" in msg:
-                if req_id and req_id in roles_by_user.get(
-                        msg["author_id"], []):
+                roles = roles_by_user.get(msg["author_id"], [])
+                if req_id and req_id in roles:
                     msg["author_has_required_role"] = True
+                if ml_id and ml_id in roles:
+                    msg["author_has_ml_crew_role"] = True
                 del msg["author_roles"]
     for msg in messages:
         msg.pop("author_roles", None)
@@ -586,16 +596,15 @@ def main():
             response_cfg.get("news_webhook_channel_ids"))
         msg.update(flags)
 
-    required_role = None
-    req_cfg = config.get("required_role") or {}
-    if req_cfg.get("name"):
+    def _resolve_role(cfg):
+        if not cfg.get("name"):
+            return None
         match = next(
-            (r for r in guild_roles if r["name"] == req_cfg["name"]), None
-        )
-        required_role = {
-            "name": req_cfg["name"],
-            "id": match["id"] if match else req_cfg.get("id"),
-        }
+            (r for r in guild_roles if r["name"] == cfg["name"]), None)
+        return {"name": cfg["name"],
+                "id": match["id"] if match else cfg.get("id")}
+    required_role = _resolve_role(config.get("required_role") or {})
+    ml_crew_role = _resolve_role(config.get("ml_crew_role") or {})
 
     messages.sort(key=lambda m: (m["timestamp"], m["id"]))
     now = datetime.now(timezone.utc)
@@ -660,6 +669,7 @@ def main():
         "guild_emojis": guild_emojis,
         "voice_participants": voice_participants,
         "required_role": required_role,
+        "ml_crew_role": ml_crew_role,
         "mention_scan_channels": mention_scan_channels,
         "threads": threads_index,
         "fetched_channels": fetched_channels,

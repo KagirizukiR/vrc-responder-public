@@ -14,6 +14,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import cap_accounting  # noqa: E402  (shared with select_target.py)
 import third_structure  # noqa: E402
+# egressはprivate側のみ: 静的importせず機械層pathから動的load
+import importlib.util as _ilu
+_cands=[os.path.join(os.environ["RESPONDER_REPO"],"responder","scripts","egress_gateway.py")] if os.environ.get("RESPONDER_REPO") else []
+_cands+=[os.path.join(HERE,"egress_gateway.py"),os.path.join(HERE,"..","..","responder","scripts","egress_gateway.py"),os.path.expanduser("~/workspace/vrc-news-discord/responder/scripts/egress_gateway.py")]
+_p=next(p for p in _cands if os.path.exists(p))
+_spec=_ilu.spec_from_file_location("egress_gateway",_p);egress_gateway=_ilu.module_from_spec(_spec);_spec.loader.exec_module(egress_gateway)
 DATA = os.path.join(os.environ.get("RESPONDER_REPO") or os.path.join(HERE, "..", ".."), "responder")
 CONFIG_PATH = os.path.join(DATA, "config.json")
 DEFAULT_LEDGER = os.path.join(DATA, "state", "ledger.json")
@@ -66,6 +72,7 @@ def save_json(path, data):
 def H(token):
   return {"Authorization": f"Bot {token}", "Content-Type": "application/json", "User-Agent": "VRC-Responder"}
 def send_typing(token, channel_id):
+  egress_gateway.validate("",channel_id,"typing")
   try:
     req = urllib.request.Request(f"{API_BASE}/channels/{channel_id}/typing", data=b"{}", headers=H(token), method="POST")
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -74,6 +81,7 @@ def send_typing(token, channel_id):
     pass  # typing failure never blocks posting
 def send_message(token, channel_id, content, target_id=None,
         guild_id=None, nonce_key=None):
+  egress_gateway.validate(content,channel_id,"discord")
   send_typing(token, channel_id)
   url = f"{API_BASE}/channels/{channel_id}/messages"
   payload = {
@@ -115,6 +123,7 @@ def send_reply(token, channel_id, target_id, content,
   return send_message(token, channel_id, content, target_id,
             guild_id=guild_id, nonce_key=nonce_key)
 def add_reaction(token, channel_id, message_id, emoji):
+  egress_gateway.validate(emoji,channel_id,"reaction")
   send_typing(token, channel_id)
   segment = urllib.parse.quote(str(emoji), safe="")
   url = (f"{API_BASE}/channels/{channel_id}/messages/"
@@ -161,14 +170,23 @@ def trailing_bot_posts(token, channel_id, bot_id, limit=20,
     messages = json.loads(resp.read().decode("utf-8"))
   ignore = {str(x) for x in (ignore_message_ids or [])}
   trailing = 0
+  latest_bot_at = None
   for msg in messages:  # newest first
     if str(msg.get("id") or "") in ignore:
       continue
     author = str((msg.get("author") or {}).get("id") or "")
     if bot_id and author == str(bot_id):
       trailing += 1
+      if latest_bot_at is None:
+        try:
+          latest_bot_at = parse_ts(str(msg.get("timestamp")))
+        except Exception:
+          latest_bot_at = None
     else:
       break
+  if latest_bot_at is not None and \
+      datetime.now(timezone.utc) - latest_bot_at >= timedelta(hours=24):
+    return 0
   return trailing
 def find_existing_post(token, channel_id, bot_id, target, content):
   url = f"{API_BASE}/channels/{channel_id}/messages?limit=100"
@@ -379,11 +397,16 @@ def _main_locked():
           replied.add(target)
         intents[key] = None; posted_keys.add(key)
         changed = True; archive_file(args.archive_dir); continue
-      retire_file(ledger, failed_ids, attempts, path, item, now,
-          "posting outcome unknown; not resending")
-      intents[key] = None; changed = True
-      attempts_changed = True; archive_file(args.failed_dir)
-      continue
+      if item.get("requeued_at"):
+        # 明示再queue（egress遮断等、未送信が確定した失敗）は
+        # 既存投稿なし確認後にintentを消して再送する。
+        intents[key] = None; changed = True
+      else:
+        retire_file(ledger, failed_ids, attempts, path, item, now,
+            "posting outcome unknown; not resending")
+        intents[key] = None; changed = True
+        attempts_changed = True; archive_file(args.failed_dir)
+        continue
     if kind == "reaction":
       emoji = str(item.get("emoji") or "").strip()
       if not target or not channel_id or not emoji:
@@ -458,6 +481,7 @@ def _main_locked():
         failed = True
         continue
       except Exception as exc:  # noqa: BLE001
+        intents[key] = None; changed = True
         print(f"ERROR reacting {path}: {exc}",
            file=sys.stderr)
         record_attempt(attempt_key, f"send_error: {exc}")
@@ -619,6 +643,17 @@ def _main_locked():
               {})
       if (limit > 0 and trailing >= limit
           and chan_cfg.get("kind") != "voice"):
+        if int((attempts.get(attempt_key) or {})
+               .get("deferrals", 0)) >= 3:
+          # random返信を24h deferralし続けない。台帳失敗にはせず
+          # supersededとして退避し、定期候補として再選出可能に保つ。
+          os.makedirs(args.failed_dir, exist_ok=True)
+          os.replace(path, os.path.join(args.failed_dir,
+            os.path.basename(path)))
+          drop_attempt(attempt_key)
+          print(f"retired {path}: consecutive limit superseded "
+             f"({trailing} trailing bot posts)")
+          continue
         record_deferral(attempt_key, "consecutive")
         print(f"skip {path}: consecutive limit recheck "
            f"({trailing} trailing bot posts); "
@@ -729,6 +764,7 @@ def _main_locked():
       failed = True
       continue
     except Exception as exc:  # noqa: BLE001
+      intents[key] = None; changed = True
       print(f"ERROR posting {path}: {exc}", file=sys.stderr)
       record_attempt(attempt_key, f"send_error: {exc}")
       failed = True

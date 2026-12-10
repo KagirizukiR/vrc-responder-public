@@ -232,10 +232,3 @@ def entry(module,process,sink=None,repo=None):
    t.persist(sink,repo,ok=_ok_of(result));return result
   return wrap
  return deco
-def close_entry(entry,status,now_epoch=None):
- """互換: status=closed/fallback等を状態機械へ写す。"""
- if status=="closed":transition(entry,"closed","closed_evidence",now_epoch)
- elif status=="fallback":transition(entry,"queued","fallback_requeue",now_epoch)
- else:entry["status"]=status
- entry["age_ms"]=age_ms(_queued_epoch(entry) or None,now_epoch)
- return entry

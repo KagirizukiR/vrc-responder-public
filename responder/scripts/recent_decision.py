@@ -156,7 +156,8 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
   ids = components.nonhuman_rejection_ids(
     snapshot.get("messages", []),
     config.get("bot_application_id", ""),
-    {str(c["id"]) for c in config.get("channels", [])})
+    {str(c["id"]) for c in config.get("channels", [])},
+    (config.get("ml_crew_role") or {}).get("id"))
   rejected = ledger.setdefault("rejected_message_ids", [])
   known = {str(x) for x in rejected}
   added = [i for i in ids if i not in known]

@@ -117,8 +117,11 @@ DENGON_PATTERN = re.compile(
 def dengon_flags(msg):
     content = (msg.get("content") if isinstance(msg, dict)
                else msg) or ""
-    return [flag for flag, pat in DENGON_FLAGS.items()
-            if pat.search(content)]
+    flags = [flag for flag, pat in DENGON_FLAGS.items()
+             if pat.search(content)]
+    if "ruru_addressed" in flags and not components.ruru_named(content):
+        flags.remove("ruru_addressed")
+    return flags
 
 def is_dengon_candidate(msg):
     return bool(dengon_flags(msg))
@@ -274,6 +277,9 @@ def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
         return None
     if msg.get("mentions_bot"):
         return "mention"
+    if components.ruru_named(msg.get("content")) and \
+            components.is_participant_message(msg, bot_id):
+        return "ruru_named"
     if to_bot:
         return "reply_to_bot"
     if to_note:
@@ -293,11 +299,17 @@ def consecutive_channel_states(snapshot, config, limits, now, bot_id,
         snapshot, config, limits, now, bot_id,
         ignore_message_ids=ignore_message_ids)
 
-def _is_human_message(msg, bot_application_id):
-    return components.is_human_message(msg, bot_application_id)
+def _ml_crew_role_id(config):
+    return str((config.get("ml_crew_role") or {}).get("id") or "") or None
 
-def _has_required_role(msg, required_role_id):
-    return components.has_required_role(msg, required_role_id)
+def _is_participant_message(msg, config):
+    return components.is_participant_message(
+        msg, config.get("bot_application_id", ""),
+        _ml_crew_role_id(config))
+
+def _participant_role_ok(msg, config, required_role_id):
+    return components.participant_role_ok(
+        msg, required_role_id, _ml_crew_role_id(config))
 
 def recent_metadata_entries(snapshot, config, limits, now,
                             ledger=None):
@@ -332,10 +344,9 @@ def recent_metadata_entries(snapshot, config, limits, now,
         scope = msg.get("scope")
         if scope is not None and scope != "reply":
             continue
-        if not _is_human_message(
-                msg, config.get("bot_application_id", "")):
+        if not _is_participant_message(msg, config):
             continue
-        if not _has_required_role(msg, required_role_id):
+        if not _participant_role_ok(msg, config, required_role_id):
             continue
         if not (msg.get("content") or "").strip() \
                 and not has_image_attachment(msg):
@@ -409,8 +420,7 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             if (msg.get("author_bot") or msg.get("webhook_id")
                     or str(msg.get("author_id") or "") == bot_id):
                 continue
-        elif not _is_human_message(
-                msg, config.get("bot_application_id", "")):
+        elif not _is_participant_message(msg, config):
             continue
         home_id = msg.get("parent_id") if msg.get("is_thread") \
             else msg.get("channel_id")
@@ -423,8 +433,8 @@ def collect_candidates(snapshot, ledger, config, limits, now,
             and str(home_id) in target_channels
             and (scope is None or scope == "reply")
             and action_route.get("requested"))
-        if kind is None and not dengon_ack and not _has_required_role(
-                msg, required_role_id):
+        if kind is None and not dengon_ack and \
+                not _participant_role_ok(msg, config, required_role_id):
             continue
         if str(msg.get("id")) in ledger_excluded:
             continue
@@ -435,7 +445,7 @@ def collect_candidates(snapshot, ledger, config, limits, now,
         if dengon_ack and ts < now - timedelta(
                 hours=DENGON_ACK_MAX_AGE_HOURS):
             dengon_ack = False
-            if not _has_required_role(msg, required_role_id):
+            if not _participant_role_ok(msg, config, required_role_id):
                 continue
         if ts > now or (kind is None and not dengon_ack
                         and max_start is not None
