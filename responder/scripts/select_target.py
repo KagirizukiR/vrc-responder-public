@@ -444,9 +444,15 @@ def extract_unflagged(ctx, unflagged):
             kinds[str(msg.get("id"))] = detect["kind"]
             flagless[str(msg.get("id"))] = detect
             out.append((idx, ts, msg)); continue
+        flags = dengon_flags(msg)
         action_route = voluntary_action.route(
-            msg.get("content"), dengon_flags(msg),
+            msg.get("content"), flags,
             context=_action_context(msg))
+        # 媒体船員の通常会話/ログ中の依頼語は任意行動にしない。
+        # 伝言系flagがある場合だけ応答へ回し、他は通常候補として扱う。
+        if components.is_ml_crew_message(
+                msg, _ml_crew_role_id(config)) and not flags:
+            action_route = {"requested": False}
         if (str(home_id) in ctx["target_channels"]
                 and (scope is None or scope == "reply")
                 and action_route.get("requested")

@@ -92,8 +92,11 @@ def _parallel(fn, items):
                 out.append((None, exc))
     return out
 
-def fetch_channel(token, channel_id, limit):
-    return api_get(token, f"/channels/{channel_id}/messages?limit={limit}")
+def fetch_channel(token, channel_id, limit, before=None):
+    path = f"/channels/{channel_id}/messages?limit={limit}"
+    if before:
+        path += f"&before={before}"
+    return api_get(token, path)
 
 def fetch_guild_id(token, channel_id):
     channel = api_get(token, f"/channels/{channel_id}")
@@ -490,6 +493,18 @@ def main():
             continue
         try:
             raw_list = fetch_channel(token, cid, entry["limit"])
+            # 長期候補は最新100件だけでは連続制限blocked宛先に偏る。
+            # reply scopeで上限到達したchannel/threadだけ、beforeで
+            # 旧履歴を1ページ追加取得する（mention_scanは増やさない）。
+            if entry["scope"] == "reply" and len(raw_list) >= entry["limit"]:
+                oldest = min((str(r.get("id")) for r in raw_list
+                              if r.get("id")), key=int, default=None)
+                if oldest:
+                    older = fetch_channel(
+                        token, cid, entry["limit"], before=oldest)
+                    for raw in older:
+                        raw["_longterm_history"] = True
+                    raw_list = raw_list + older
         except urllib.error.HTTPError as exc:
             errors.append({"channel_id": cid, "scope": entry["scope"],
                            "error": f"HTTP {exc.code}"})
@@ -515,6 +530,11 @@ def main():
             msg["channel_id"] = cid  # trust the plan over the payload
             msg["channel_name"] = entry["name"]
             msg["scope"] = entry["scope"]
+            if raw.get("_longterm_history"):
+                msg["longterm_history"] = True
+                # 旧履歴は候補判定用。重いembed/引用本体はsnapshotへ入れない。
+                msg.pop("embeds", None)
+                msg.pop("referenced_message", None)
             if thread:
                 msg["is_thread"] = True
                 msg["parent_id"] = thread["parent_id"]

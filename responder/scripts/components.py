@@ -130,12 +130,17 @@ def flagless_response_detect(message, bot_application_id="",
       msg, bot_application_id, ml_crew_role_id):
     return none
   text = str(msg.get("content") or "")
+  # 媒体船員の内部ログ引用は名指しでない（明示mention/replyは別経路）。
+  if is_ml_crew_message(msg, ml_crew_role_id) and re.match(
+      r"`\d{2}:\d{2}:\d{2}` \*\*(?:reply|react|post|log)\*\*", text):
+    return none
   if ruru_named(text):
     return {"classification": "clear", "kind": "ruru_named",
             "api_label": "応答", "llm_review_required": False}
   for m in re.finditer("るる", text):
     tail = text[m.end():]
     if not tail or tail[0] in "むあがはをにへともでかだっの" \
+        or re.match(r"(?:ちゃん|さん)(?:は|が|を|に|へ|と|も|で|か|だ|の|って)", tail) \
         or tail.startswith(("って", "こと", "もの", "みたい", "らしい")) \
         or not ("ぁ" <= tail[0] <= "ん"):
       continue
