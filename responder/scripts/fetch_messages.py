@@ -11,7 +11,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-MAX_WORKERS = 6
+MAX_WORKERS = 12
 # API上限100で頭打ちし要求/実効をfetch_scopeへ。保持48はworkflow側。
 DISCORD_MESSAGE_LIMIT_MAX, SNAPSHOT_RETENTION = 100, 48
 FETCH_PURPOSES = {

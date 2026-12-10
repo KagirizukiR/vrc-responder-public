@@ -699,10 +699,20 @@ WORKER_CONTRACT = {
 }
 
 def _wake_targets(queue, component, count, snapshot_by_id, config):
-    targets, contexts = [], []
-    for _ts, msg in queue[:max(0, min(WAKE_TARGET_MAX, count))]:
+    # 同一宛先は連続制限で同時投稿できない。1件に絞り他宛先を繰上げ、
+    # 生成wake/tokenの無駄と長期飢餓を機械的に避ける。
+    targets, contexts, dests = [], [], set()
+    limit = max(0, min(WAKE_TARGET_MAX, count))
+    for _ts, msg in queue:
+        if len(targets) >= limit:
+            break
         target, ctx = with_context(snapshot_by_id, msg)
         annotate_forward_target(target, config, component=component)
+        dest = str(target.get("forward_to_channel_id")
+                   or target.get("channel_id") or "")
+        if dest in dests:
+            continue
+        dests.add(dest)
         target["component"] = component
         targets.append(target)
         contexts.append(ctx)
