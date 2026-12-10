@@ -100,6 +100,36 @@ def ruru_named(content):
       return True
   return False
 
+def flagless_response_detect(message, bot_application_id="",
+                             ml_crew_role_id=None):
+  """抽出内フラグ無し検出: 明瞭=応答/曖昧=応答(曖昧)+LLM/他=通常。"""
+  msg = _dict(message)
+  none = {"classification": "none", "kind": None,
+          "api_label": None, "llm_review_required": False}
+  if not is_participant_message(
+      msg, bot_application_id, ml_crew_role_id):
+    return none
+  text = str(msg.get("content") or "")
+  if ruru_named(text):
+    return {"classification": "clear", "kind": "ruru_named",
+            "api_label": "応答", "llm_review_required": False}
+  for m in re.finditer("るる", text):
+    tail = text[m.end():]
+    if not tail or tail[0] in "むあのを" or not ("ぁ" <= tail[0] <= "ん"):
+      continue
+    before = text[m.start()-1:m.start()]
+    if before in ("「", "『") and tail[:1] in ("」", "』"):
+      continue
+    if before and before not in " \t\n、。！？!?・…「『（(" \
+        and not text[:m.start()].endswith(
+            ("ねえ", "おい", "あの", "ちょっと")):
+      continue
+    return {"classification": "ambiguous",
+            "kind": "ruru_named_ambiguous",
+            "api_label": "応答(曖昧)",
+            "llm_review_required": True}
+  return none
+
 def nonhuman_rejection_ids(messages, bot_application_id="",
              target_channel_ids=None, ml_crew_role_id=None):
   targets = ({str(c) for c in target_channel_ids}

@@ -2,10 +2,11 @@
 import re
 from datetime import datetime, timedelta, timezone
 from components import parse_ts  # noqa: F401
-API_LABELS = ("直近", "定期", "長期", "応答", "投稿")
+API_LABELS = ("直近", "定期", "長期", "応答", "応答(曖昧)", "投稿")
 LABEL_BY_COMPONENT = {
   "recent": "直近", "periodic": "定期", "longterm": "長期",
-  "response": "応答", "post": "投稿", "note": "ノート",
+  "response": "応答", "response_ambiguous": "応答(曖昧)",
+  "post": "投稿", "note": "ノート",
 }
 COMPONENT_BY_LABEL = {v: k for k, v in LABEL_BY_COMPONENT.items()}
 TAG_NAMES = ("再返信可", "再返信済", "ノート済", "再ノート可",

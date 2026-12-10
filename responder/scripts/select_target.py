@@ -277,9 +277,6 @@ def mention_kind(msg, snapshot_by_id, bot_id, notes_channel_id,
         return None
     if msg.get("mentions_bot"):
         return "mention"
-    if components.ruru_named(msg.get("content")) and \
-            components.is_participant_message(msg, bot_id):
-        return "ruru_named"
     if to_bot:
         return "reply_to_bot"
     if to_note:
@@ -357,7 +354,9 @@ def recent_metadata_entries(snapshot, config, limits, now,
             str(notes_cfg.get("webhook_id") or ""),
             (config.get("response_module") or {}).get(
                 "news_webhook_channel_ids"))
-        if kind is not None:
+        if kind is not None or components.flagless_response_detect(
+                msg, bot_id, _ml_crew_role_id(config)
+                )["classification"] != "none":
             continue
         entries.append({
             "id": str(msg.get("id")),
@@ -394,18 +393,8 @@ def fast_collate_route(ctx):
             continue
         if str(msg.get("id")) in ctx["ledger_excluded"]:
             continue
-        home_id = msg.get("parent_id") if msg.get("is_thread") \
-            else msg.get("channel_id")
-        scope = msg.get("scope")
-        action_route = voluntary_action.route(
-            msg.get("content"), dengon_flags(msg),
-            context=_action_context(msg))
-        dengon_ack = (
-            kind is None
-            and str(home_id) in ctx["target_channels"]
-            and (scope is None or scope == "reply")
-            and action_route.get("requested"))
-        if kind is None and not dengon_ack:
+        if kind is None:
+            # 応答フラグ無しは高速照合振分を貫徹し抽出へ。
             unflagged.append((idx, msg)); continue
         if not pin_trigger and not _is_participant_message(msg, config):
             continue
@@ -413,9 +402,6 @@ def fast_collate_route(ctx):
             ts = parse_ts(msg["timestamp"])
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
-        if dengon_ack and ts < now - timedelta(
-                hours=DENGON_ACK_MAX_AGE_HOURS):
-            unflagged.append((idx, msg)); continue
         if ts > now:
             continue
         if pin_trigger:
@@ -429,43 +415,57 @@ def fast_collate_route(ctx):
                 continue
         if not (msg.get("content") or "").strip():
             cutoff = ctx["empty_content_cutoff"]
-            if kind is not None and not pin_trigger \
+            if not pin_trigger \
                     and cutoff is not None and ts < cutoff:
                 continue
-        resolved = kind or ("dengon_ack" if is_dengon_candidate(msg)
-                            else "action_request")
+        resolved = kind
         kinds[str(msg.get("id"))] = resolved
         flagged.append((idx, ts, msg, resolved))
     return {"flagged": flagged, "unflagged": unflagged, "kinds": kinds}
 
 def extract_unflagged(ctx, unflagged):
-    """抽出モジュール（STB内、フラグなしのみ）。
-    入力: ctx{config,target_channels,config_by_id,channel_states,
-      required_role_id,now,max_start}, unflagged:[(idx,msg)]
-    出力: [(idx,ts,msg)] 参加者・ロール・チャンネル・scope・
-      連続制限・年齢・本文条件を適用。"""
-    config=ctx["config"]; now=ctx["now"]; out=[]
+    """抽出（STB内）: フラグ無し検出→通常抽出。"""
+    config=ctx["config"]; now=ctx["now"]; out=[]; kinds={}; flagless={}
     for idx,msg in unflagged:
         if not _is_participant_message(msg, config):
-            continue
-        if not _participant_role_ok(
-                msg, config, ctx["required_role_id"]):
             continue
         try:
             ts = parse_ts(msg["timestamp"])
         except (KeyError, ValueError, TypeError, AttributeError):
             continue
-        if ts > now or (ctx["max_start"] is not None
-                        and ts < ctx["max_start"]):
+        if ts > now:
+            continue
+        home_id = msg.get("parent_id") if msg.get("is_thread") \
+            else msg.get("channel_id")
+        scope = msg.get("scope")
+        detect = components.flagless_response_detect(
+            msg, ctx["bot_id"], _ml_crew_role_id(config))
+        if detect["classification"] != "none":
+            kinds[str(msg.get("id"))] = detect["kind"]
+            flagless[str(msg.get("id"))] = detect
+            out.append((idx, ts, msg)); continue
+        action_route = voluntary_action.route(
+            msg.get("content"), dengon_flags(msg),
+            context=_action_context(msg))
+        if (str(home_id) in ctx["target_channels"]
+                and (scope is None or scope == "reply")
+                and action_route.get("requested")
+                and ts >= now - timedelta(
+                    hours=DENGON_ACK_MAX_AGE_HOURS)):
+            kinds[str(msg.get("id"))] = (
+                "dengon_ack" if is_dengon_candidate(msg)
+                else "action_request")
+            out.append((idx, ts, msg)); continue
+        if not _participant_role_ok(
+                msg, config, ctx["required_role_id"]):
+            continue
+        if ctx["max_start"] is not None and ts < ctx["max_start"]:
             continue
         if not (msg.get("content") or "").strip() \
                 and not has_image_attachment(msg):
             continue
-        home_id = msg.get("parent_id") if msg.get("is_thread") \
-            else msg.get("channel_id")
         if str(home_id) not in ctx["target_channels"]:
             continue
-        scope = msg.get("scope")
         if scope is not None and scope != "reply":
             continue
         home_cfg = ctx["config_by_id"].get(str(home_id)) or {}
@@ -475,7 +475,7 @@ def extract_unflagged(ctx, unflagged):
         if state and state.get("blocked"):
             continue
         out.append((idx, ts, msg))
-    return out
+    return {"candidates": out, "kinds": kinds, "flagless": flagless}
 
 def build_collect_ctx(snapshot, ledger, config, limits, now,
                       excluded_ids=None, max_age_hours=None):
@@ -535,9 +535,10 @@ def collect_candidates(snapshot, ledger, config, limits, now,
     extracted = extract_unflagged(ctx, routed["unflagged"])
     merged = sorted(
         [(idx, ts, msg) for idx, ts, msg, _k in routed["flagged"]]
-        + extracted, key=lambda e: e[0])
+        + extracted["candidates"], key=lambda e: e[0])
     candidates = [(ts, msg) for _idx, ts, msg in merged]
-    return candidates, routed["kinds"], snapshot_by_id, stages, channel_states
+    kinds = {**routed["kinds"], **extracted["kinds"]}
+    return candidates, kinds, snapshot_by_id, stages, channel_states
 
 def _stage_of(ts, stages, now):
     for hours in stages:
@@ -710,6 +711,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
         and last_random_time >= now - timedelta(
             minutes=limits["cooldown_minutes"])
     )
+    bot_id = str(config.get("bot_application_id")
+                 or snapshot.get("bot_application_id") or "")
     candidates, kinds, snapshot_by_id, stages, _channel_states = \
         collect_candidates(
             snapshot, ledger, config, limits, now,
@@ -738,7 +741,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
     def result(decision, reason, component=None, stage_hours=None,
                target=None, context=None, targets=None,
                contexts=None, mention_kind_value=None,
-               dengon_flag_ids=None,
+               dengon_flag_ids=None, api_label_value=None,
                transfer_required=False,
                suppress_forward_fallback=False):
         if targets is None:
@@ -761,7 +764,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
             "cap_counts": cap_counts,
             "snapshot_coverage": snapshot_coverage(snapshot),
             "recent": recent_stats,
-            "api_label": (
+            "api_label": api_label_value or (
                 "投稿" if (decision == "none" and reason in (
                     "no_candidates", "no_recent_candidates",
                     "no_periodic_candidates",
@@ -826,6 +829,12 @@ def decide(snapshot, ledger, config, now, rng, probability,
         annotate_forward_target(target, config)
         kind = kinds[str(chosen.get("id"))]
         target["component"] = "response"
+        detect = components.flagless_response_detect(
+            chosen, bot_id, _ml_crew_role_id(config))
+        target["api_label"] = detect.get("api_label") or "応答"
+        target["flagless_classification"] = detect.get("classification")
+        target["llm_review_required"] = bool(
+            detect.get("llm_review_required"))
         target["reply_to_bot"] = kind == "reply_to_bot"
         target["reply_to_note"] = kind == "reply_to_note"
         if kind in ("pin_to_bot", "pin_to_note"):
@@ -852,6 +861,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
             stage_hours=_stage_of(ts, stages, now), target=target,
             context=ctx, mention_kind_value=kind,
             dengon_flag_ids=target["dengon_flags"],
+            api_label_value=target["api_label"],
             transfer_required=(
                 kind == "reply_to_webhook" and not content_less),
             suppress_forward_fallback=(

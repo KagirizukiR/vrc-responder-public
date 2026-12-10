@@ -564,7 +564,9 @@ def _main_locked():
     )
     component = None
     if kind == "reply":
-      if item.get("reason") in ("mention", "dengon_ack"):
+      if item.get("reason") in ("mention", "dengon_ack") or \
+          item.get("component") == "response" or \
+          item.get("api_label") in ("応答", "応答(曖昧)"):
         component = "response"
       elif item.get("component") in ("recent", "longterm",
                      "post"):
@@ -794,7 +796,7 @@ def _main_locked():
       "target_message_id": target,
       "bot_message_id": bot_message_id,
       "reason": item.get("reason", ""),
-      "component": component or "",
+      "component": component or "", "api_label": item.get("api_label"), "mention_kind": item.get("mention_kind"),
       "resend": bool(is_resend),
       "dry_run": bool(args.dry_run),
       **({"fallback": fallback} if fallback else {}),

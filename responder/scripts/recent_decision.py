@@ -22,7 +22,8 @@ TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
        # image descriptors for the judge
        "attachments",
        # 日記！転送先channel
-       "forward_to_channel_id", "component")
+       "forward_to_channel_id", "component", "api_label",
+       "flagless_classification", "llm_review_required")
 
 def _selection_proc(snapshot, ledger, config, mode):
   return subprocess.run(

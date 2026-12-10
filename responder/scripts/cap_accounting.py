@@ -77,7 +77,9 @@ def counted_random_posts(ledger):
         if post.get("kind", "reply") != "reply":
             continue
         if post.get("reason") in ("mention", "transfer",
-                                   "dengon_ack"):
+                                   "dengon_ack") or \
+                post.get("component") == "response" or \
+                post.get("api_label") in ("応答", "応答(曖昧)"):
             continue
         if is_exempt_post(post):
             continue
