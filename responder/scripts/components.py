@@ -76,7 +76,10 @@ _RURU_REQUEST = (
   r"(?:これ|それ|あれ|やって|やっといて|聞いて|見て|教えて|"
   r"お願い|頼む|確認|来て|答えて|返事|手伝って|助けて|"
   r"ありがとう|おはよう|こんにちは|こんばんは|やっほ|いる\?|"
-  r"いる？|聞こえる|大丈夫)")
+  r"いる？|聞こえる|大丈夫|きいて|みて|おしえて|どう|できる|"
+  r"しってる|きこえる|たすけて|てつだって|かくにん|きて|"
+  r"こたえて|かわいい|すき|だいすき|えらい|すごい|"
+  r"がんばって|おつかれ|ただいま|おかえり)")
 _RURU_NAMED = re.compile(
   r"(?:^|[\s、。！？!?・…「『（(]|ねえ|おい|あの|ちょっと)"
   r"るる(?:ちゃん|さん)?(?:ー+|〜+)?"
@@ -90,9 +93,6 @@ def ruru_named(content):
   text = str(content or "")
   for m in re.finditer("るる", text):
     tail = text[m.end():]
-    if tail[:1] in ("む", "あ", "が", "は", "を", "に", "の",
-                    "と", "も", "へ", "で", "か", "だ", "っ"):
-      continue
     if text[m.start()-1:m.start()] in ("「", "『") \
         and tail[:1] in ("」", "』") and len(tail) > 1:
       continue  # 引用・メタ言及
@@ -115,7 +115,9 @@ def flagless_response_detect(message, bot_application_id="",
             "api_label": "応答", "llm_review_required": False}
   for m in re.finditer("るる", text):
     tail = text[m.end():]
-    if not tail or tail[0] in "むあのを" or not ("ぁ" <= tail[0] <= "ん"):
+    if not tail or tail[0] in "むあがはをにへともでかだっの" \
+        or tail.startswith(("って", "こと", "もの", "みたい", "らしい")) \
+        or not ("ぁ" <= tail[0] <= "ん"):
       continue
     before = text[m.start()-1:m.start()]
     if before in ("「", "『") and tail[:1] in ("」", "』"):
