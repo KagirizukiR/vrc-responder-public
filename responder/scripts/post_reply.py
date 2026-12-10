@@ -135,7 +135,7 @@ def send_message(token, channel_id, content, target_id=None,
     # 通常返信はメンション返しなし。VC挨拶・投稿フォールバック等、
     # itemで明示許可された経路だけメンション可。
     "allowed_mentions": {"parse": ["users"] if mention_allowed else [],
-                         "replied_user": True},
+                         "replied_user": False},
   }
   if nonce_key:
     payload["nonce"] = hashlib.sha256(
@@ -813,7 +813,7 @@ def _main_locked():
           if url not in plain:
             plain = f"{plain}\n対象: {url}"
         bot_message_id = send_message(
-          token, forward_to, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=True)
+          token, forward_to, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=bool(item.get("mention_allowed")))
         posted_channel = forward_to
         fallback = "forwarded_reply"
       elif kind == "transfer" or component == "post":
@@ -844,7 +844,7 @@ def _main_locked():
              file=sys.stderr)
           try:
             bot_message_id = send_message(
-              token, channel_id, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=True)
+              token, channel_id, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=bool(item.get("mention_allowed")))
             fallback = "plain_system_message"
           except urllib.error.HTTPError as exc2:
             forward_id = str(
@@ -861,7 +861,7 @@ def _main_locked():
                f"posting to forward channel",
                file=sys.stderr)
             bot_message_id = send_message(
-              token, forward_id, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=True)
+              token, forward_id, plain, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=bool(item.get("mention_allowed")))
             fallback = "plain_system_message_forwarded"
             posted_channel = forward_id
     except urllib.error.HTTPError as exc:
