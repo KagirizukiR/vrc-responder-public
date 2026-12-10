@@ -364,7 +364,7 @@ def recent_metadata_entries(snapshot, config, limits, now,
             str(notes_cfg.get("channel_id") or ""),
             str(notes_cfg.get("webhook_id") or ""),
             (config.get("response_module") or {}).get(
-                "news_webhook_channel_ids"), ledger=ctx.get("ledger"))
+                "news_webhook_channel_ids"), ledger=ledger)
         if kind is not None or components.flagless_response_detect(
                 msg, bot_id, _ml_crew_role_id(config)
                 )["classification"] != "none":
@@ -508,6 +508,15 @@ def _ledger_excluded(snapshot, ledger, config, excluded_ids=None):
              | posted)
     replied = {str(x) for x in
                (ledger or {}).get("replied_message_ids") or []}
+    # 台帳欠落でもsnapshot内るる返信が実投稿証拠。再選出で
+    # laneを塞がない（再返信可タグは台帳照合側で許可）。
+    bot_id = str(config.get("bot_application_id") or "")
+    for msg in snapshot.get("messages", []):
+        if str(msg.get("author_id") or "") == bot_id:
+            ref = str(msg.get("referenced_message_id") or "")
+            if ref and not (third_structure and
+                            third_structure.re_replyable(ledger, ref)):
+                excluded.add(ref)
     for msg in snapshot.get("messages", []):
         mid = str(msg.get("id"))
         if (mid in rejected or mid in replied) \

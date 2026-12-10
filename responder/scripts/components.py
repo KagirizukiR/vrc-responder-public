@@ -259,9 +259,7 @@ def reconcile_posted_archive(messages, ledger, archive_items,
     evidence = bot_replies.get(target)
     if not target or key in known or not evidence:
       continue
-    if str(item.get("content") or "") != str(
-        evidence.get("content") or ""):
-      continue
+    # referenced一致が実投稿証拠。生成文面差で復元を止めない。
     posts.append({
       "posted_at": evidence.get("timestamp"),
       "kind": "reply", "dedupe_key": key,
