@@ -699,4 +699,25 @@ def voice_greeting_choice(event, repo=None):
   return {"text": text, "category": category,
       "expression": expression, "vc_greeting_kind": kind}
 
-
+_ACTIVITY_KIND={0:"game",1:"streaming",2:"listening",3:"watching",4:"custom",5:"competing"}
+def running_tasks(snapshot,user_id=None):
+  """分析モジュール群>画面共有分析>現在実行タスク参照: Presence activity/vc_gamesを機械分類。
+  画面共有閲覧・VC参加聴取・音声付与は未実装（設計境界）。"""
+  snap=snapshot or {};pres=snap.get("presences") or {};voice=snap.get("voice_participants") or {}
+  games=snap.get("vc_games") or {};members=snap.get("guild_members") or {}
+  ids=[str(user_id)] if user_id else sorted(set(pres)|set(voice)|set(games))
+  users=[]
+  for uid in ids:
+    acts=[]
+    for a in (pres.get(uid) or {}).get("activities") or []:
+      if a.get("name"):acts.append({"name":a["name"],"type":a.get("type"),"kind":_ACTIVITY_KIND.get(a.get("type"),"application")})
+    for name in games.get(uid) or []:
+      if name not in [a["name"] for a in acts]:acts.append({"name":name,"type":0,"kind":"game"})
+    if not acts and uid not in voice:continue
+    mem=members.get(uid) or {}
+    users.append({"user_id":uid,"name":mem.get("nick") or mem.get("global_name") or mem.get("username"),
+      "in_voice":uid in voice,"voice_channel_id":(voice.get(uid) or {}).get("channel_id") if isinstance(voice.get(uid),dict) else None,
+      "status":(pres.get(uid) or {}).get("status"),"running":acts,
+      "games":[a["name"] for a in acts if a["kind"] in ("game","competing")]})
+  return {"users":users,"source":"presence_activity+vc_games",
+    "boundary":{"screen_share_viewing":"not_implemented","voice_join_listen":"not_implemented","voice_output":"not_implemented"}}

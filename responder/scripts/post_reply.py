@@ -731,7 +731,7 @@ def _main_locked():
         fallback = "forwarded_reply"
       elif kind == "transfer" or component == "post":
         bot_message_id = send_message(
-          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=bool(item.get("mention_allowed")) or component == "post")
+          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=(bool(item.get("mention_allowed")) or component == "post") and (item.get("exempt_kind") == "vc_greeting" or component != "post" or 9 <= now.astimezone(timezone(timedelta(hours=9))).hour < 21))
       else:
         try:
           bot_message_id = send_reply(

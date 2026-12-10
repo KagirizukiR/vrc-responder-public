@@ -10,10 +10,10 @@ LABEL_BY_COMPONENT = {
 }
 COMPONENT_BY_LABEL = {v: k for k, v in LABEL_BY_COMPONENT.items()}
 TAG_NAMES = ("再返信可", "再返信済", "ノート済", "再ノート可",
-      "投稿済")
+      "投稿済", "再言及可", "再言及済")
 TAG_RE = re.compile(
   r"(?:タグ\s*[:：]?\s*)?[\[\(（]?"
-  r"(再返信可|再返信済|ノート済|再ノート可|投稿済)[\]\)）]?\s*"
+  r"(再返信可|再返信済|ノート済|再ノート可|投稿済|再言及可|再言及済)[\]\)）]?\s*"
   r"(\d+)回\s*[:：/]?\s*"
   r"([0-9]{4}/[0-9]{2}/[0-9]{2}/[0-9]{2}:[0-9]{2}:[0-9]{2})")
 def tag_region(text):
@@ -290,7 +290,12 @@ def revival_candidates(ledger, now, min_age_days=7, limit=20):
           "tags": rec["tags"].get(mid, "")})
   out.sort(key=lambda c: (c["replied_at"], c["id"]))
   return out if limit is None else out[:limit]
+def re_mentionable(tag_text):
+  tags = parse_tags(tag_text, header_only=True)
+  return tag_count(tags, "再言及可") > tag_count(tags, "再言及済")
 def post_file_eligible(tag_text, now, min_age_days=7):
+  if re_mentionable(tag_text):
+    return True
   tags = [t for t in parse_tags(tag_text, header_only=True)
       if t["name"] == "投稿済"]
   if not tags:
