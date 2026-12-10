@@ -721,3 +721,20 @@ def running_tasks(snapshot,user_id=None):
       "games":[a["name"] for a in acts if a["kind"] in ("game","competing")]})
   return {"users":users,"source":"presence_activity+vc_games",
     "boundary":{"screen_share_viewing":"not_implemented","voice_join_listen":"not_implemented","voice_output":"not_implemented"}}
+
+_TASK_HINTS=("vc","ボイス","ゲーム","画面共有","プレイ","遊んで","配信","作業中")
+def running_tasks_relevant(snapshot,author_id=None,texts=()):
+  """文章生成packet用: 関連時だけ現在実行タスクを返す（無関係packet肥大防止）。"""
+  blob=" ".join(str(t or "") for t in texts).lower()
+  out=[]
+  for u in running_tasks(snapshot)["users"]:
+    names=[a["name"] for a in u["running"]]
+    if not names:continue
+    mine=author_id and str(author_id)==u["user_id"]
+    if mine and (u["in_voice"] or any(h in blob for h in _TASK_HINTS)) \
+        or any(n.lower() in blob for n in names):
+      out.append({"name":u["name"],"in_voice":u["in_voice"],
+        "running":[{"name":a["name"],"kind":a["kind"]} for a in u["running"][:3]]})
+    if len(out)>=3:break
+  return {"users":out,"source":"presence_activity+vc_games",
+    "rule":"現在実行中のゲーム/ソフトとして自然に反映してよい。画面共有閲覧・VC聴取は未実装なので見聞きしたとは言わない"} if out else None
