@@ -649,8 +649,14 @@ def rotated_band_queue(groups, ledger, snapshot_by_id, config,
     prepared = [(edge, q) for edge, queue in groups or []
       if (q := _text_before_vc(diversify_queue(
         queue, ledger, snapshot_by_id), config))]
-    return components.interleave_band_groups(
+    staged = components.interleave_band_groups(
         prepared, band_rotation(ledger, component))
+    if not staged:
+        return staged
+    edge, queue = staged
+    # 内部ログは帯を跨いでも最低優先度。通常候補が1件でもあれば後回し。
+    return edge, sorted(queue, key=lambda pair:
+        bool(pair[1].get("internal_log")))
 
 def snapshot_coverage(snapshot):
     """取得範囲明示。範囲外の古さは『候補なし』と区別不可。"""
