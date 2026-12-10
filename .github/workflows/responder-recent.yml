@@ -123,7 +123,20 @@ jobs:
               if git push origin HEAD:main; then break; fi
               if [ "$attempt" = 5 ]; then echo "commit-back push failed after 5 attempts" >&2; exit 1; fi
               git fetch origin main
-              git rebase origin/main
+              if ! git rebase origin/main; then
+                # Stale ledger/outbox conflict: keep fresh snapshot
+                # +decisions, re-apply onto latest main only.
+                git rebase --abort || true
+                rm -rf /tmp/keep && mkdir /tmp/keep
+                cp responder/inbox/snapshot-*.json /tmp/keep/ || true
+                for m in recent periodic longterm; do cp responder/$m/decision.json /tmp/keep/$m.json; done
+                git reset --hard origin/main
+                cp /tmp/keep/snapshot-*.json responder/inbox/ || true
+                ls responder/inbox/snapshot-*.json | sort | head -n -48 | xargs -r rm -f
+                for m in recent periodic longterm; do cp /tmp/keep/$m.json responder/$m/decision.json; done
+                git add responder/inbox responder/*/decision.json
+                git diff --cached --quiet || git commit -m "Responder recent decision [skip ci]"
+              fi
               sleep $((attempt * 2))
             done
           fi
