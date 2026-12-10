@@ -31,7 +31,7 @@ voluntary_action=_load_sibling("voluntary_action")
 phase_timing=_load_sibling("phase_timing")
 third_structure=_load_sibling("third_structure")
 
-DEFAULT_LIMITS={"recent_window_hours":3,"recent_max_simultaneous_replies":3,"recent_max_posts_per_hour":30,"periodic_max_posts_per_hour":20,"longterm_band_edges_hours":[168,720,2160,4320,8760,26280,43800,87600],"recent_post_max_per_hour":30,"periodic_longterm_max_per_hour":20,"interval_seconds":0,"combined_max_posts_per_hour":50,"cooldown_minutes":0,"periodic_min_age_hours":3,"periodic_band_edges_hours":[3,6,12,24,72,168],"random_probability":1.0,"max_consecutive_text_replies":2}
+DEFAULT_LIMITS={"recent_window_hours":3,"recent_max_simultaneous_replies":3,"recent_max_posts_per_hour":50,"periodic_max_posts_per_hour":20,"longterm_band_edges_hours":[168,720,2160,4320,8760,26280,43800,87600],"recent_post_max_per_hour":50,"periodic_longterm_max_per_hour":40,"interval_seconds":0,"combined_max_posts_per_hour":50,"cooldown_minutes":0,"periodic_min_age_hours":3,"periodic_band_edges_hours":[3,6,12,24,72,168],"random_probability":1.0,"max_consecutive_text_replies":2}
 
 STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
 

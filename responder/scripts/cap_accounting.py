@@ -124,9 +124,9 @@ def last_counted_random_time(ledger):
 def cap_status_from_counts(counts, limits=None):
     limits = limits or {}
     c = counts or {}
-    rp = limits.get("recent_post_max_per_hour", 30)
+    rp = limits.get("recent_post_max_per_hour", 50)
     pl = limits.get("periodic_longterm_max_per_hour",
-                    limits.get("periodic_recent_max_per_hour", 20))
+                    limits.get("periodic_recent_max_per_hour", 40))
     combined = limits.get("combined_max_posts_per_hour", 50)
     recent_post = c.get("recent", 0) + c.get("post", 0)
     periodic_longterm = c.get("periodic", 0) + c.get("longterm", 0)
