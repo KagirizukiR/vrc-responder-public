@@ -166,6 +166,9 @@ class Trace:
   if exc is not None:out["error"]={"type":type(exc).__name__,
    "message":str(exc)[:500]}
   return out
+ def record_outcome(self,outcome):
+  r=self._rec("decision",0,aggregate=True)
+  r["outcome"]=str(outcome)[:80];return r
  def merge(self,payload):
   payload.update(self.summary());return payload
  def persist(self,path=None,repo=None,ok=None,error=None):

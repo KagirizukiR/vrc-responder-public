@@ -344,6 +344,15 @@ def response_forward_channel_id(message, config, kind=None):
   return ((config or {}).get("response_module") or {}).get(
       "forward_channel_id")
 
+def transfer_route(message, config, kind=None, component=None,
+                   content_less=False):
+  dest = response_forward_channel_id(message, config, kind)
+  required = bool(dest) and not content_less
+  return {"required": required,
+          "destination_channel_id": str(dest) if required else None,
+          "suppress_forward_fallback": bool(content_less and dest),
+          "kind": kind, "component": component}
+
 def channel_kind(message, config_by_id):
   configured = (config_by_id or {}).get(home_channel_id(message)) or {}
   return "voice" if str(configured.get("kind") or "text") == "voice" \

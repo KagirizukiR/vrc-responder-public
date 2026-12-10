@@ -642,11 +642,14 @@ def snapshot_coverage(snapshot):
         "未取得であり長期候補なしとは判定しない")
     return out
 
-def annotate_forward_target(target, config, kind=None):
-    forward_id = components.response_forward_channel_id(
-        target, config, kind)
-    if forward_id:
-        target["forward_to_channel_id"] = str(forward_id)
+def annotate_forward_target(target, config, kind=None, component=None):
+    route = components.transfer_route(
+        target, config, kind, component, is_content_less(target))
+    target["transfer"] = route
+    if route["required"]:
+        target["forward_to_channel_id"] = route["destination_channel_id"]
+    if route["suppress_forward_fallback"]:
+        target["suppress_forward_fallback"] = True
     return target
 
 def _recent_random_posts(ledger, count=20):
@@ -699,7 +702,7 @@ def _wake_targets(queue, component, count, snapshot_by_id, config):
     targets, contexts = [], []
     for _ts, msg in queue[:max(0, min(WAKE_TARGET_MAX, count))]:
         target, ctx = with_context(snapshot_by_id, msg)
-        annotate_forward_target(target, config)
+        annotate_forward_target(target, config, component=component)
         target["component"] = component
         targets.append(target)
         contexts.append(ctx)
@@ -711,7 +714,8 @@ def _timed_digest(by_id,targets,timing):
     if timing:timing.mark("context")
     return d
 def decide(snapshot, ledger, config, now, rng, probability,
-           excluded_ids=None, selection_mode="all",timing=None):
+           excluded_ids=None, selection_mode="all",timing=None,
+           preferred_target_id=None):
     limits = dict(DEFAULT_LIMITS)
     limits.update(config.get("limits", {}))
     if probability is not None:
@@ -820,11 +824,11 @@ def decide(snapshot, ledger, config, now, rng, probability,
             ((ts, msg) for ts, msg in candidates
              if kinds.get(str(msg.get("id"))) in (
                  "dengon_ack", "action_request")),
-            key=lambda p: (p[0], str(p[1].get("id"))))
+            key=lambda p: (str(p[1].get("id")) != str(preferred_target_id or ""), p[0], str(p[1].get("id"))))
         if dengons:
             ts, chosen = dengons[0]
             target, ctx = with_context(snapshot_by_id, chosen)
-            annotate_forward_target(target, config)
+            annotate_forward_target(target, config, component="response")
             target["component"] = "response"
             target["dengon_ack"] = (
                 kinds[str(chosen.get("id"))] == "dengon_ack")
@@ -847,12 +851,12 @@ def decide(snapshot, ledger, config, now, rng, probability,
          if kinds.get(str(msg.get("id"))) not in (
              "dengon_ack", "action_request")
          and str(msg.get("id")) in kinds),
-        key=lambda p: (p[0], str(p[1].get("id"))))
+        key=lambda p: (str(p[1].get("id")) != str(preferred_target_id or ""), p[0], str(p[1].get("id"))))
     if mentions and selection_mode not in ("periodic", "longterm"):
         ts, chosen = mentions[0]
         target, ctx = with_context(snapshot_by_id, chosen)
         kind = kinds[str(chosen.get("id"))]
-        annotate_forward_target(target, config, kind)
+        annotate_forward_target(target, config, kind, "response")
         target["component"] = "response"
         detect = components.flagless_response_detect(
             chosen, bot_id, _ml_crew_role_id(config))
@@ -887,10 +891,11 @@ def decide(snapshot, ledger, config, now, rng, probability,
             context=ctx, mention_kind_value=kind,
             dengon_flag_ids=target["dengon_flags"],
             api_label_value=target["api_label"],
-            transfer_required=(
-                kind == "reply_to_webhook" and not content_less),
-            suppress_forward_fallback=(
-                kind == "reply_to_webhook" and content_less))
+            transfer_required=bool(
+                (target.get("transfer") or {}).get("required")),
+            suppress_forward_fallback=bool(
+                (target.get("transfer") or {}).get(
+                    "suppress_forward_fallback")))
 
     if not random_candidates:
         return result("none", "no_candidates")
@@ -919,7 +924,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
         targets, contexts = [], []
         for chosen_recent in chosen_list:
             target, ctx = with_context(snapshot_by_id, chosen_recent)
-            annotate_forward_target(target, config)
+            annotate_forward_target(target, config, component="recent")
             target["component"] = "recent"
             targets.append(target)
             contexts.append(ctx)
@@ -1008,7 +1013,7 @@ BRIEF_TARGET_KEYS = (
     "referenced_webhook_id", "reply_ping",
     "referenced_message_id", "is_thread",
     "parent_id", "parent_name", "scope", "webhook_id", "component",
-    "forward_to_channel_id",
+    "forward_to_channel_id", "transfer",
     "attachment_count", "embed_count", "sticker_count", "has_poll",
     "component_count",
     "attachments",
