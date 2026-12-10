@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -137,6 +138,12 @@ def _participant_candidate(raw, bot_id, excluded, config):
              (raw.get("member") or {}).get("roles") or []}
     ml_bot = bool(ml_crew and (raw.get("author_has_ml_crew_role")
                                 or ml_crew in roles))
+    # 内部ログは最低優先度: 帰還取得を止める通常候補に数えない。
+    if ml_bot and re.match(
+            r"^`\d{2}:\d{2}:\d{2}`\s+"
+            r"(?:\*\*(?:reply|react|post|log|sleep)\*\*|🗂\s)",
+            str(raw.get("content") or "")):
+        return False
     if (str(raw.get("id")) in excluded or raw.get("webhook_id")
             or ((raw.get("author_bot") or author.get("bot"))
                 and not ml_bot)
@@ -195,21 +202,25 @@ def _append_older(fetched, entry, older):
     fetched[entry["id"]] = (list(raw_list) + older, None, is_cached)
 
 def acquisition_return_pages(token, plan, fetched, config, bot_id,
-                             excluded_ids=(), max_rounds=3):
+                             excluded_ids=(), max_rounds=3, now=None):
     """台帳照合で全脱落したら取得へ帰還しbeforeで探す（1.4）。
 
-    snapshot有無に依らず取得内で再現する。候補が残る通常時は
-    取得を増やさず、全脱落時も最大3巡・上限到達channelだけ。"""
+    長期帯だけ残っても直近・定期は全脱落のため、168h以内の
+    候補で判定する。全脱落時も最大3巡・上限到達channelだけ。"""
     excluded = {str(x) for x in excluded_ids or ()}
     errors, exhausted = [], set()
-    by_id, blocked = _blocked_map(plan, fetched, config, bot_id)
+    now = now or datetime.now(timezone.utc)
+    by_id, blocked = _blocked_map(plan, fetched, config, bot_id, now)
+    def in_band(raw):
+        ts = _msg_ts(raw)
+        return ts is not None and now - timedelta(hours=168) <= ts <= now
     for round_no in range(max(0, int(max_rounds))):
         if any(
                 entry.get("scope") == "reply"
                 and not entry.get("container")
                 and not blocked.get(_dest_id(entry, by_id))
                 and fetched.get(entry["id"], (None, 1, False))[1] is None
-                and any(_participant_candidate(
+                and any(in_band(raw) and _participant_candidate(
                     raw, bot_id, excluded, config)
                     for raw in fetched[entry["id"]][0] or [])
                 for entry in plan):
@@ -225,9 +236,12 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
                     or entry["id"] in exhausted
                     or len(raw_list) < entry["limit"]):
                 continue
+            stamps = [ts for raw in raw_list
+                      if (ts := _msg_ts(raw)) is not None]
             before = min((str(raw.get("id")) for raw in raw_list
                           if raw.get("id")), key=int, default=None)
-            if before:
+            # 最古が168h超ならbeforeは長期帯だけ。定期供給に効かない。
+            if before and stamps and min(stamps) >= now - timedelta(hours=168):
                 jobs.append((entry, before))
         if not jobs:
             return errors, round_no

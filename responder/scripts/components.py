@@ -83,12 +83,26 @@ def is_participant_message(message, bot_application_id="",
     return True
   return is_ml_crew_message(msg, ml_crew_role_id)
 
+_INTERNAL_LOG_RE = re.compile(
+  r"^`\d{2}:\d{2}:\d{2}`\s+"
+  r"(?:\*\*(?:reply|react|post|log|sleep)\*\*|🗂\s)")
+
+def is_internal_log_message(message, ml_crew_role_id=None):
+  """媒体船員の内部ログ形式。ロール照合のみ、名前・ID名指し禁止。"""
+  msg = _dict(message)
+  return is_ml_crew_message(msg, ml_crew_role_id) and bool(
+    _INTERNAL_LOG_RE.match(str(msg.get("content") or "")))
+
 def participant_extract(messages, bot_application_id="",
                         ml_crew_role_id=None):
-  return [
-    msg for msg in (messages or [])
-    if is_participant_message(msg, bot_application_id, ml_crew_role_id)
-  ]
+  # 人間抽出: 内部ログは除外せず最低優先度（通常候補の後ろ）。
+  kept = [msg for msg in (messages or [])
+          if is_participant_message(
+            msg, bot_application_id, ml_crew_role_id)]
+  return ([m for m in kept
+           if not is_internal_log_message(m, ml_crew_role_id)]
+          + [m for m in kept
+             if is_internal_log_message(m, ml_crew_role_id)])
 
 human_extract = participant_extract
 
@@ -143,9 +157,8 @@ def flagless_response_detect(message, bot_application_id="",
       msg, bot_application_id, ml_crew_role_id):
     return none
   text = str(msg.get("content") or "")
-  # 媒体船員の内部ログ引用は名指しでない（明示mention/replyは別経路）。
-  if is_ml_crew_message(msg, ml_crew_role_id) and re.match(
-      r"`\d{2}:\d{2}:\d{2}` \*\*(?:reply|react|post|log)\*\*", text):
+  # 内部ログは応答化せず、通常候補の最低優先度へ回す。
+  if is_internal_log_message(msg, ml_crew_role_id):
     return none
   if ruru_named(text):
     return {"classification": "clear", "kind": "ruru_named",

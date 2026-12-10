@@ -7,19 +7,27 @@ CAP_WINDOW = timedelta(minutes=60)
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
-EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder")
+EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder","internal_log")
+CONSECUTIVE_EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder")
 
 def is_exempt_post(post):
+    # cap免除。内部ログはcap消費0だが連続制限は免除しない。
     return bool(
         post.get("cap_exempt") or post.get("consecutive_exempt")
         or post.get("exempt_kind") in EXEMPT_KINDS
+        or post.get("vc_participant_id"))
+
+def is_consecutive_exempt_post(post):
+    return bool(
+        post.get("consecutive_exempt")
+        or post.get("exempt_kind") in CONSECUTIVE_EXEMPT_KINDS
         or post.get("vc_participant_id"))
 
 def consecutive_exempt_bot_message_ids(ledger):
     return {
         str(post.get("bot_message_id"))
         for post in (ledger or {}).get("posts", [])
-        if is_exempt_post(post) and post.get("bot_message_id")}
+        if is_consecutive_exempt_post(post) and post.get("bot_message_id")}
 
 def duplicate_targets(ledger):
     counts = {}
@@ -72,6 +80,8 @@ def counted_random_posts(ledger):
                if not third_structure.re_replyable(ledger, t)}
     except ImportError:
         pass
+    internal_targets = {
+        str(x) for x in ledger.get("internal_log_target_ids") or []}
     counted = []
     for post in ledger.get("posts", []):
         if post.get("kind", "reply") != "reply":
@@ -81,7 +91,8 @@ def counted_random_posts(ledger):
                 post.get("component") == "response" or \
                 post.get("api_label") in ("応答", "応答(曖昧)"):
             continue
-        if is_exempt_post(post):
+        if is_exempt_post(post) or \
+                str(post.get("target_message_id") or "") in internal_targets:
             continue
         if post.get("resend"):
             continue

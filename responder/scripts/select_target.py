@@ -319,6 +319,15 @@ def _participant_role_ok(msg, config, required_role_id):
     return components.participant_role_ok(
         msg, required_role_id, _ml_crew_role_id(config))
 
+def _is_internal_log(msg, config):
+    return components.is_internal_log_message(
+        msg, _ml_crew_role_id(config))
+
+def _split_internal(pairs, config):
+    normal = [x for x in pairs if not _is_internal_log(x[1], config)]
+    internal = [x for x in pairs if _is_internal_log(x[1], config)]
+    return normal, internal
+
 def recent_metadata_entries(snapshot, config, limits, now,
                             ledger=None):
     target_channels = {str(c["id"]) for c in config.get("channels", [])}
@@ -376,8 +385,10 @@ def recent_metadata_entries(snapshot, config, limits, now,
                           if msg.get("parent_id") else None),
             "author_id": str(msg.get("author_id") or ""),
             "timestamp": msg.get("timestamp"),
+            "internal_log": _is_internal_log(msg, config),
         })
-    entries.sort(key=lambda e: (e.get("timestamp") or "", e["id"]))
+    entries.sort(key=lambda e: (e["internal_log"],
+                                e.get("timestamp") or "", e["id"]))
     return entries
 
 def fast_collate_route(ctx):
@@ -395,6 +406,8 @@ def fast_collate_route(ctx):
             ctx["notes_channel_id"], ctx["notes_webhook_id"],
             (config.get("response_module") or {}).get(
                 "news_webhook_channel_ids"))
+        if _is_internal_log(msg, config):
+            kind = None  # 内部ログは応答化せず最低優先度の通常候補へ
         pin_trigger = kind in ("pin_to_bot", "pin_to_note")
         if pin_trigger:
             if (msg.get("author_bot") or msg.get("webhook_id")
@@ -736,6 +749,7 @@ def _wake_targets(queue, component, count, snapshot_by_id, config):
             continue
         dests.add(dest)
         target["component"] = component
+        target["internal_log"] = _is_internal_log(msg, config)
         targets.append(target)
         contexts.append(ctx)
     return targets, contexts
@@ -763,6 +777,17 @@ def decide(snapshot, ledger, config, now, rng, probability,
         max_simultaneous = 1
     max_simultaneous = WAKE_TARGET_MAX
 
+    # 既存内部ログ返信のcap是正: 台帳記録は消さず対象IDだけ機械記録。
+    _internal_ids = {str(m.get("id")) for m in snapshot.get("messages", [])
+                     if _is_internal_log(m, config)}
+    _posted_targets = {str(x.get("target_message_id") or "")
+                       for x in ledger.get("posts") or []}
+    _known_internal = {str(x) for x in
+                       ledger.get("internal_log_target_ids") or []}
+    _new_internal = (_internal_ids & _posted_targets) - _known_internal
+    if _new_internal:
+        ledger["internal_log_target_ids"] = sorted(
+            _known_internal | _new_internal)
     cap_counts = cap_accounting.random_posts_last_hour_by_component(
         ledger, now)
     last_random_time = cap_accounting.last_counted_random_time(ledger)
@@ -787,12 +812,13 @@ def decide(snapshot, ledger, config, now, rng, probability,
     ]
     if selection_mode in ("periodic", "longterm"):
         pool = []
-    elif third_structure:
-        pool, _stage = third_structure.time_pool(
-            random_candidates, "直近", now)
     else:
-        pool = components.recent_pool(
-            random_candidates, recent_window, now)
+        _normal, _internal = _split_internal(random_candidates, config)
+        def _pool(cands):
+            if third_structure:
+                return third_structure.time_pool(cands, "直近", now)[0]
+            return components.recent_pool(cands, recent_window, now)
+        pool = _pool(_normal) or _pool(_internal)
     recent_stats = {
         "pool": len(pool),
         "window_hours": recent_window,
@@ -939,13 +965,49 @@ def decide(snapshot, ledger, config, now, rng, probability,
         b2caps["periodic_longterm_cap"]
         - b2caps["periodic_longterm"],
         b2caps["combined_cap"] - b2caps["combined"])
-    if b2caps["longterm_blocked"] and selection_mode == "longterm":
+    _normal_random, _internal_random = _split_internal(
+        random_candidates, config)
+    def _banded_for(component):
+        # 帯ごとに通常候補優先。内部ログはその帯に通常候補が
+        # 無い場合のみ最低優先度で対象（allでは通常候補全般優先）。
+        group_fn = (components.periodic_band_groups
+                    if component == "periodic"
+                    else components.longterm_band_groups)
+        edges = (periodic_band_edges(limits)
+                 if component == "periodic"
+                 else longterm_band_edges(limits))
+        groups = group_fn(_normal_random, edges, now)
+        if groups:
+            return (rotated_band_queue(
+                groups, ledger, snapshot_by_id, config, component),
+                False)
+        if selection_mode not in (component, "all") or (
+                selection_mode == "all" and _normal_random):
+            return None, False
+        groups = group_fn(_internal_random, edges, now)
+        if not groups:
+            return None, False
+        return (rotated_band_queue(
+            groups, ledger, snapshot_by_id, config, component), True)
+    _periodic_banded, _periodic_internal = _banded_for("periodic")
+    _longterm_banded, _longterm_internal = _banded_for("longterm")
+    _pool_internal = bool(pool) and all(
+        _is_internal_log(m, config) for m in pool)
+    _internal_relevant = (
+        _pool_internal if selection_mode in ("recent", "all")
+        else _periodic_internal if selection_mode == "periodic"
+        else _longterm_internal)
+    if selection_mode == "all" and not pool:
+        _internal_relevant = _periodic_internal or _longterm_internal
+    if b2caps["longterm_blocked"] and selection_mode == "longterm" \
+            and not _longterm_internal:
         return result("none", "hourly_cap", component="longterm")
-    if cap_counts["total"] >= limits["combined_max_posts_per_hour"]:
+    if cap_counts["total"] >= limits["combined_max_posts_per_hour"] \
+            and not _internal_relevant:
         return result("none", "hourly_cap")
 
-    if pool and not b2caps["recent_blocked"]:
-        count = min(
+    if pool and (not b2caps["recent_blocked"] or _pool_internal):
+        count = max_simultaneous if _pool_internal else min(
             max_simultaneous,
             b2caps["recent_post_cap"] - b2caps["recent_post"],
             b2caps["combined_cap"] - b2caps["combined"])
@@ -959,6 +1021,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
             target, ctx = with_context(snapshot_by_id, chosen_recent)
             annotate_forward_target(target, config, component="recent")
             target["component"] = "recent"
+            target["internal_log"] = _is_internal_log(
+                chosen_recent, config)
             targets.append(target)
             contexts.append(ctx)
         return result(
@@ -975,10 +1039,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
                       stage_hours=recent_window)
 
     if selection_mode == "longterm":
-        staged = rotated_band_queue(
-            components.longterm_band_groups(
-                random_candidates, longterm_band_edges(limits), now),
-            ledger, snapshot_by_id, config, "longterm")
+        staged = _longterm_banded
         if not staged:
             return result("none", "no_longterm_candidates",
                           component="longterm")
@@ -989,19 +1050,18 @@ def decide(snapshot, ledger, config, now, rng, probability,
                           component="longterm",
                           stage_hours=stage_start)
         targets, contexts = _wake_targets(
-            queue, "longterm", pl_room, snapshot_by_id, config)
+            queue, "longterm",
+            WAKE_TARGET_MAX if _longterm_internal else pl_room,
+            snapshot_by_id, config)
         return result(
             "reply", "random", component="longterm",
             stage_hours=stage_start, targets=targets,
             contexts=contexts)
 
-    banded = rotated_band_queue(
-        components.periodic_band_groups(
-            random_candidates, periodic_band_edges(limits), now),
-        ledger, snapshot_by_id, config, "periodic")
+    banded = _periodic_banded
     if banded:
         band_ceiling, queue = banded
-        if b2caps["periodic_blocked"]:
+        if b2caps["periodic_blocked"] and not _periodic_internal:
             return result("none", "hourly_cap",
                           component="periodic",
                           stage_hours=band_ceiling)
@@ -1011,7 +1071,9 @@ def decide(snapshot, ledger, config, now, rng, probability,
                           component="periodic",
                           stage_hours=band_ceiling)
         targets, contexts = _wake_targets(
-            queue, "periodic", pl_room, snapshot_by_id, config)
+            queue, "periodic",
+            WAKE_TARGET_MAX if _periodic_internal else pl_room,
+            snapshot_by_id, config)
         return result(
             "reply", "random", component="periodic",
             stage_hours=band_ceiling, targets=targets,
@@ -1022,15 +1084,15 @@ def decide(snapshot, ledger, config, now, rng, probability,
                       stage_hours=recent_window)
     if selection_mode == "periodic":
         return result("none", "no_candidates")
-    staged = rotated_band_queue(
-        components.longterm_band_groups(
-            random_candidates, longterm_band_edges(limits), now),
-        ledger, snapshot_by_id, config, "longterm")
-    if staged and not b2caps["longterm_blocked"]:
+    staged = _longterm_banded
+    if staged and (not b2caps["longterm_blocked"]
+                   or _longterm_internal):
         stage_start, queue = staged
         if components.random_gate(rng, limits["random_probability"]):
             targets, contexts = _wake_targets(
-                queue, "longterm", pl_room, snapshot_by_id, config)
+                queue, "longterm",
+                WAKE_TARGET_MAX if _longterm_internal else pl_room,
+                snapshot_by_id, config)
             return result(
                 "reply", "random", component="longterm",
                 stage_hours=stage_start, targets=targets,
@@ -1049,7 +1111,7 @@ BRIEF_TARGET_KEYS = (
     "forward_to_channel_id", "transfer",
     "attachment_count", "embed_count", "sticker_count", "has_poll",
     "component_count",
-    "attachments",
+    "attachments", "internal_log",
 )
 
 def brief_result(result):
@@ -1135,6 +1197,18 @@ def main():
         timing=phase_timing.Trace(module="select_target",
                                   process="decision")
     )
+    # cap是正メタデータだけ台帳へ永続化（記録自体は消さない）。
+    try:
+        with open(args.ledger, encoding="utf-8") as fh:
+            _disk = json.load(fh)
+    except (OSError, ValueError):
+        _disk = {}
+    if (_disk.get("internal_log_target_ids")
+            != ledger.get("internal_log_target_ids")):
+        _disk["internal_log_target_ids"] = ledger.get(
+            "internal_log_target_ids") or []
+        with open(args.ledger, "w", encoding="utf-8") as fh:
+            json.dump(_disk, fh, ensure_ascii=False)
     if args.brief:
         result = brief_result(result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
