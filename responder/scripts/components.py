@@ -168,6 +168,10 @@ def reconcile_participant_ledger(messages, ledger,
   if revived:
     ledger["rejected_message_ids"] = [
       x for x in rejected if str(x) not in ml_ids]
+    stamp = (now or datetime.now()).isoformat() \
+      if hasattr(now or datetime.now(), "isoformat") else str(now)
+    ledger.setdefault("revived_message_ids", {}).update(
+      {mid: stamp for mid in revived})
   posted = {str(p.get("target_message_id")) for p in
             ledger.get("posts") or []}
   tags = ledger.setdefault("tags", {})

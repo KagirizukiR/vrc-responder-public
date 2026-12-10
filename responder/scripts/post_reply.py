@@ -56,6 +56,11 @@ def save_json(path, data):
           [str(x) for x in data.get(k) or []]))
         if merged:
           data[k] = merged
+      revived=dict(old.get("revived_message_ids") or {})
+      revived.update(data.get("revived_message_ids") or {})
+      if revived:
+        data["revived_message_ids"]=revived
+        data["rejected_message_ids"]=[x for x in data.get("rejected_message_ids") or [] if str(x) not in revived]
       data["posting_intents"] = {
         k: v for k, v in (data.get("posting_intents") or {}).items() if v}
   if isinstance(data, dict) and "posts" in data:
