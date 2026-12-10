@@ -1,0 +1,77 @@
+name: るる長期workflow
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "fetch-requests/longterm.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: responder-longterm
+  cancel-in-progress: false
+
+jobs:
+  longterm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          path: code
+          sparse-checkout: |
+            responder/scripts
+      - name: Checkout private data
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Fetch snapshot (longterm)
+        working-directory: data
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/fetch_messages.py --suffix longterm
+      - name: Compute longterm decision
+        working-directory: data
+        run: |
+          SNAPSHOT=$(ls responder/inbox/snapshot-*-longterm.json | tail -n 1)
+          echo "snapshot: $SNAPSHOT"
+          mkdir -p $(dirname responder/longterm/decision.json)
+          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes longterm --longterm-output responder/longterm/decision.json --no-side-effects
+      - name: Commit longterm snapshot and decision
+        working-directory: data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          SNAPSHOT=$(ls responder/inbox/snapshot-*-longterm.json | tail -n 1)
+          true
+          git add "$SNAPSHOT" responder/longterm/decision.json 
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "Responder longterm decision [skip ci]"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if git push origin HEAD:main; then break; fi
+            if [ "$attempt" = 8 ]; then echo "commit-back push failed" >&2; exit 1; fi
+            git fetch origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              rm -rf /tmp/keep && mkdir /tmp/keep
+              cp "$SNAPSHOT" /tmp/keep/ || true
+              cp responder/longterm/decision.json /tmp/keep/decision.json
+              git reset --hard origin/main
+              mkdir -p responder/inbox $(dirname responder/longterm/decision.json)
+              cp /tmp/keep/snapshot-*.json responder/inbox/ || true
+              cp /tmp/keep/decision.json responder/longterm/decision.json
+              git add responder/inbox responder/longterm/decision.json
+              git diff --cached --quiet || git commit -m "Responder longterm decision [skip ci]"
+            fi
+            sleep $((attempt * 2))
+          done
