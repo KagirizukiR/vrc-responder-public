@@ -475,7 +475,7 @@ def main():
                 archived = fetch_archived_public_threads(
                     token, gc["id"],
                     limit=100 if gc["id"] in target_ids else 25,
-                    pages=4 if gc["id"] in target_ids else 1)
+                    pages=2 if gc["id"] in target_ids else 1)
             except Exception as exc:  # noqa: BLE001
                 if gc["id"] in target_ids or \
                         gc["type"] in CONTAINER_TYPES:
@@ -493,14 +493,23 @@ def main():
             discovered.values(),
             key=lambda t: (t["parent_id"] in target_ids,
                            int(t["id"])), reverse=True)
-        for th in threads_sorted[:MAX_THREADS]:
+        reply_threads = [t for t in threads_sorted
+                         if t["parent_id"] in target_ids][:60]
+        other_threads = [t for t in threads_sorted
+                         if t["parent_id"] not in target_ids]
+        selected = (reply_threads + other_threads)[:MAX_THREADS]
+        for th in selected:
             scope = "reply" if th["parent_id"] in target_ids \
                 else "mention_scan"
             th["scope"] = scope
             threads_index.append(th)
             plan.append({
                 "id": th["id"], "name": th["name"], "scope": scope,
-                "limit": limit if scope == "reply" else scan_limit,
+                # archived reply threadは長期候補確認用に25件。
+                "limit": (25 if scope == "reply"
+                          and th.get("archived") else
+                          limit if scope == "reply"
+                          else scan_limit),
                 "thread": th,
             })
 
