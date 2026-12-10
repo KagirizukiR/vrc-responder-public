@@ -22,7 +22,7 @@ _NON_EXECUTION=re.compile(
 ROUTES=(("reminder",r"リマインド|思い出させ|忘れないよう|催促",["dengon.record"],"reminder_windowをdengon.recordへ。開始・終了・宛先・内容を復唱"),
 ("research",r"調べ|検索|探して|教えてほしい|教えて|最新|意味|違い|比較|天気|価格|ニュース",["research.term_lookup","research.term_record"],"知見・term_lookup優先、必要時だけweb検索。私的文脈を出さない"),
 ("relay",r"伝えて|知らせて|言っておいて|連絡して",["dengon.record"],"dengon.recordへ保存しack。宛先曖昧なら推測せず確認"),
-("memory",r"覚えて|メモして|記録して|保持して",["knowledge.receive"],"knowledge.receiveへ保存し復唱"),
+("memory",r"覚えて|メモして|記録して|保持して",["memory.push"],"任意行動>記憶:船員自身は船員・プッシュ、他は知見・プッシュへ保存し復唱"),
 ("creation",r"作って|書いて|描いて|生成|考えて|アイデア|要約|翻訳|計算|まとめて|選んで|比べて|直して",["vocab.sample","reply.enqueue_bundle","vocab.record"],"その場で作成・整理し同channelへ提示。外部公開しない"))
 OTHER_ROUTE=("other",None,["action.route","knowledge.receive","reply.enqueue_bundle"],"その他（基幹OS）が分解し既存component/toolで実行。配下外でも断らない")
 _ACK="ack_message_id_or_enqueue_id";_DID="dengon_id_or_path"
@@ -30,7 +30,7 @@ PLANS={
  "reminder":(["宛先・開始・終了・内容を確定","dengon.recordへ保存","ackで復唱"],[_DID,_ACK]),
  "research":(["term_lookupで知見照会","不足時のみweb検索","出典付きで回答、必要時term_record"],["answer_summary","sources_or_term_record_path"]),
  "relay":(["宛先を一意に確定(曖昧なら確認)","dengon.recordへ保存","ackで復唱"],[_DID,_ACK]),
- "memory":(["保存内容を確定","knowledge.receiveへ保存","復唱"],["knowledge_path",_ACK]),
+ "memory":(["保存内容と船員自身か確定","memory.pushへ保存","復唱"],["memory_path",_ACK]),
  "creation":(["成果物を作成・整理","同channelへ提示(enqueue)","vocab.recordへ使用表現を記録"],["artifact_summary","delivered_message_id_or_enqueue_id"]),
  "other":(["依頼を既存component/toolの小タスクへ分解","各小タスクをその契約で実行","結果を統合して提示"],["subtasks","result_summary"])}
 CLOSURE_STATUSES=("done","blocked","failed","needs_confirmation")

@@ -33,13 +33,18 @@ def load_json(path, default):
       return json.load(fh)
   except (OSError, ValueError):
     return default
-def recorded_lane(lane,target_id=None,at_epoch=None):
-  """実行laneをそのまま記録(対象年齢でunknown化しない)。"""
-  return lane or "unknown"
+def recorded_lane(lane,target_id,at_epoch=None):
+  """primaryは対象60秒以内処理の証拠がある時だけ記録。"""
+  if lane!="primary":return lane or "unknown"
+  try:
+    created=((int(target_id)>>22)+1420070400000)/1000
+    at=float(at_epoch)
+  except Exception:return "unknown"
+  return lane if 0<=at-created<=60 else "unknown"
 def reconcile_post_lanes(ledger, archive_dir):
-  """lane補完/是正。証拠ある実行laneへ戻す。"""
+  """lane補完/是正。primary誤記録はunknownへ。"""
   posts=[p for p in ledger.get("posts") or []
-         if not p.get("lane") or p.get("lane") in ("primary","unknown")]
+         if not p.get("lane") or p.get("lane")=="primary"]
   if not posts:return 0
   wake=load_json(os.environ.get("RURU_WAKE_LEDGER") or os.path.expanduser(
     "~/workspace/goals/discord-auto-posting-for-task-results/"

@@ -595,10 +595,23 @@ def _prior_snapshot(output_dir):
 def prior_reference_cache(output_dir):
     """前回snapshotの参照本体を再利用し、個別取得を新規分だけに絞る。"""
     cache = {}
-    for msg in _prior_snapshot(output_dir).get("messages") or []:
+    prior = _prior_snapshot(output_dir).get("messages") or []
+    for msg in prior:
+        # 前回snapshot本体にある参照先は個別取得しない。
+        if msg.get("id") and msg.get("channel_id"):
+            cache[(str(msg["channel_id"]), str(msg["id"]))] = {
+                k: msg[k] for k in (
+                    "id", "channel_id", "author_id", "author_name",
+                    "author_bot", "webhook_id", "content",
+                    "attachment_count", "embed_count",
+                    "sticker_count", "has_poll", "component_count",
+                    "embeds", "attachments", "message_type",
+                    "message_flags", "timestamp") if k in msg}
+    for msg in prior:
         ref_id = msg.get("referenced_message_id")
         ref = msg.get("referenced_message")
-        if ref_id and ref is not None:
+        if ref_id and "referenced_message" in msg:
+            # None=削除等で取得不能の確定結果。再取得を毎回繰り返さない。
             cache[(str(msg.get("channel_id")), str(ref_id))] = ref
     return cache
 
@@ -616,6 +629,15 @@ def prior_channel_cache(output_dir):
                   "newest_id": str(max(msgs, key=lambda m: int(m["id"]))["id"]),
                   "limit": limits.get(cid)}
             for cid, msgs in cache.items()}
+
+def archived_discovery_due(prior, now):
+    """archived再探索は30分毎。欠落時は初回として実施。"""
+    stamp = (prior or {}).get("archived_discovered_at")
+    try:
+        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    return (now - at).total_seconds() >= 1800
 
 def main():
     parser = argparse.ArgumentParser()
@@ -710,6 +732,8 @@ def main():
         if guild_type.get(entry["id"]) in CONTAINER_TYPES:
             entry["container"] = True
     threads_index = []
+    prior_snap = _prior_snapshot(args.output_dir)
+    discovery_due = archived_discovery_due(prior_snap, datetime.now(timezone.utc))
     if guild_id and guild_channels:
         discovered = {}
 
@@ -734,12 +758,19 @@ def main():
                     if raw_thread.get("last_message_id") else None),
             }
 
-        for th in _prior_snapshot(args.output_dir).get("threads") or []:
-            if th.get("archived") and th.get("parent_id") not in target_ids:
+        prior_threads = prior_snap.get("threads") or []
+        for th in prior_threads:
+            if th.get("archived"):
                 note_thread(th, True)
+        active_ids = set()
         try:
             for th in fetch_active_threads(token, guild_id):
+                active_ids.add(str(th.get("id")))
                 note_thread(th, False)
+            # active→archived遷移を新規archivedとして機械発見。
+            for th in prior_threads:
+                if not th.get("archived") and str(th.get("id")) not in active_ids:
+                    note_thread(th, True)
         except Exception as exc:  # noqa: BLE001
             errors.append({"channel_id": None, "scope": "mention_scan",
                            "error": f"active threads fetch failed: "
@@ -751,7 +782,7 @@ def main():
         # 非対象archivedは前回snapshot再利用。新規発言でactive化し
         # active取得へ出るため、全parent再探索はsnapshot律速になる。
         parents = [gc for gc in guild_channels
-                   if gc["id"] in target_ids
+                   if discovery_due and gc["id"] in target_ids
                    and gc["type"] in THREAD_PARENT_TYPES]
         for gc, (archived, exc) in zip(parents, _parallel(
                 lambda gc: fetch_archived_public_threads(
@@ -812,8 +843,9 @@ def main():
     cached, to_fetch = {}, []
     for entry in fetch_plan:
         prior = channel_cache.get(entry["id"])
-        if (entry.get("last_message_id") and prior
-                and prior["newest_id"] == entry["last_message_id"]
+        if (prior and ((entry.get("thread") or {}).get("archived")
+                or (entry.get("last_message_id")
+                and prior["newest_id"] == entry["last_message_id"]))
                 and (prior["limit"] is None
                      or prior["limit"] >= entry["limit"]
                      or len(prior["messages"]) < entry["limit"])):
@@ -1044,6 +1076,9 @@ def main():
         "fetch_scope": fetch_scope(
             limit_requested, scan_limit_requested, messages,
             fetched_channels),
+        "archived_discovered_at": (
+            now.isoformat() if discovery_due else
+            prior_snap.get("archived_discovered_at")),
         "member_fallback_fetches": member_fallback_count,
         "referenced_fallback_fetches": referenced_fallback_count,
         "errors": errors,

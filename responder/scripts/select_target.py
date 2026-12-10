@@ -970,11 +970,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
             b2caps["combined_cap"] - b2caps["combined"])
         passed, chosen_list = components.random_gate_choices(
             rng, pool, limits["random_probability"], count)
-        # 発生イベント対象が直近pool内なら必ず含める(ランダム落選で
-        # 次イベントまで選出が遅れる経路を断つ)。
-        pref=[m for m in pool if str(m.get("id"))==str(preferred_target_id or "")]
-        if passed and pref and pref[0] not in chosen_list:
-            chosen_list=[pref[0]]+chosen_list[:max(0,count-1)]
         if not passed:
             return result("none", "random_gate", component="recent",
                           stage_hours=recent_window)

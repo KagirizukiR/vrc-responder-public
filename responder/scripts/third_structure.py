@@ -102,7 +102,11 @@ def ledger_excluded_ids_b2(ledger, excluded_ids=None):
     for p in (ledger or {}).get("posts", [])
     if p.get("kind", "reply") == "reply"
     and p.get("target_message_id")}
+  reacted = {str(x) for x in
+      (ledger or {}).get("reacted_message_ids", [])}
   excluded = set(rec["rejected"]) | (set(rec["failed"]) - succeeded)
+  # reactionのみで閉じた応答を最古候補として再選出し続けない。
+  excluded |= {m for m in reacted if not re_replyable(ledger, m)}
   excluded |= {str(x) for x in (excluded_ids or [])}
   intent = {str(k).split(":", 1)[-1] for k, v in
        ((ledger or {}).get("posting_intents") or {}).items() if v}
