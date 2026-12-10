@@ -143,6 +143,8 @@ def fetch_guild_channels(token, guild_id):
             "name": c.get("name", ""),
             "type": c.get("type"),
             "position": c.get("position") or 0,
+            "last_message_id": (str(c["last_message_id"])
+                                if c.get("last_message_id") else None),
         }
         for c in channels or []
     ]
@@ -368,30 +370,41 @@ def stage_mention_scan(messages):
                 msg.pop(k, None)
     return messages
 
-def prior_reference_cache(output_dir):
-    """前回snapshotの参照本体を再利用し、個別取得を新規分だけに絞る。
-    参照先の発言者・webhook有無は不変なので機械キャッシュで安全。"""
+def _prior_snapshot(output_dir):
     try:
         names = sorted(n for n in os.listdir(output_dir)
                        if n.startswith("snapshot-")
                        and n.endswith(".json"))
-    except OSError:
-        return {}
-    if not names:
-        return {}
-    try:
         with open(os.path.join(output_dir, names[-1]),
                   encoding="utf-8") as fh:
-            prior = json.load(fh)
-    except (OSError, ValueError):
+            return json.load(fh)
+    except (OSError, ValueError, IndexError):
         return {}
+
+def prior_reference_cache(output_dir):
+    """前回snapshotの参照本体を再利用し、個別取得を新規分だけに絞る。"""
     cache = {}
-    for msg in prior.get("messages") or []:
+    for msg in _prior_snapshot(output_dir).get("messages") or []:
         ref_id = msg.get("referenced_message_id")
         ref = msg.get("referenced_message")
         if ref_id and ref is not None:
             cache[(str(msg.get("channel_id")), str(ref_id))] = ref
     return cache
+
+def prior_channel_cache(output_dir):
+    """未変更channel判定用: 前回snapshotをchannel別に機械索引化。"""
+    prior = _prior_snapshot(output_dir)
+    limits = {str(c.get("id")): c.get("limit")
+              for c in prior.get("fetched_channels") or []}
+    cache = {}
+    for msg in prior.get("messages") or []:
+        cid = str(msg.get("channel_id") or "")
+        if cid and msg.get("id"):
+            cache.setdefault(cid, []).append(msg)
+    return {cid: {"messages": msgs,
+                  "newest_id": str(max(msgs, key=lambda m: int(m["id"]))["id"]),
+                  "limit": limits.get(cid)}
+            for cid, msgs in cache.items()}
 
 def main():
     parser = argparse.ArgumentParser()
@@ -456,9 +469,12 @@ def main():
     scan_types = {int(t) for t in scan_cfg.get(
         "channel_types", [0, 2, 5, 13])}
     target_ids = {str(c["id"]) for c in config["channels"]}
+    guild_last = {c["id"]: c.get("last_message_id")
+                  for c in guild_channels}
     plan = [
         {"id": str(c["id"]), "name": c.get("name", ""),
-         "scope": "reply", "limit": limit}
+         "scope": "reply", "limit": limit,
+         "last_message_id": guild_last.get(str(c["id"]))}
         for c in config["channels"]
     ]
     mention_scan_channels = []
@@ -468,7 +484,8 @@ def main():
             continue
         entry = {"id": gc["id"], "name": gc["name"],
                  "type": gc["type"], "scope": "mention_scan",
-                 "limit": scan_limit}
+                 "limit": scan_limit,
+                 "last_message_id": gc.get("last_message_id")}
         mention_scan_channels.append(
             {"id": gc["id"], "name": gc["name"], "type": gc["type"]})
         plan.append(entry)
@@ -488,6 +505,8 @@ def main():
         def note_thread(raw_thread, archived):
             tid = str(raw_thread.get("id"))
             if tid in discovered:
+                if archived:
+                    discovered[tid]["archived"] = True
                 return
             parent_id = str(raw_thread.get("parent_id"))
             discovered[tid] = {
@@ -496,6 +515,9 @@ def main():
                 "parent_id": parent_id,
                 "parent_name": guild_name.get(parent_id, ""),
                 "archived": archived,
+                "last_message_id": (
+                    str(raw_thread["last_message_id"])
+                    if raw_thread.get("last_message_id") else None),
             }
 
         try:
@@ -534,8 +556,12 @@ def main():
             discovered.values(),
             key=lambda t: (t["parent_id"] in target_ids,
                            int(t["id"])), reverse=True)
-        reply_threads = [t for t in threads_sorted
-                         if t["parent_id"] in target_ids][:60]
+        # archived reply threadは長期候補の別宛先になるため先に残す。
+        reply_threads = sorted(
+            (t for t in threads_sorted
+             if t["parent_id"] in target_ids),
+            key=lambda t: (bool(t.get("archived")), int(t["id"])),
+            reverse=True)[:60]
         other_threads = [t for t in threads_sorted
                          if t["parent_id"] not in target_ids]
         selected = (reply_threads + other_threads)[:MAX_THREADS]
@@ -552,6 +578,7 @@ def main():
                           limit if scope == "reply"
                           else scan_limit),
                 "thread": th,
+                "last_message_id": th.get("last_message_id"),
             })
 
     messages = []
@@ -559,17 +586,33 @@ def main():
     seen_message_ids = set()
     fetch_plan = list({entry["id"]: entry for entry in plan
                        if not entry.get("container")}.values())
-    fetched = dict(zip(
-        (entry["id"] for entry in fetch_plan),
-        _parallel(lambda entry: fetch_plan_entry(token, entry),
-                  fetch_plan)))
+    # last_message_id不変のchannelは前回snapshotを再利用し、
+    # 全channel取得によるsnapshot間隔の律速を機械的に外す。
+    channel_cache = prior_channel_cache(args.output_dir)
+    cached, to_fetch = {}, []
+    for entry in fetch_plan:
+        prior = channel_cache.get(entry["id"])
+        if (entry.get("last_message_id") and prior
+                and prior["newest_id"] == entry["last_message_id"]
+                and (prior["limit"] is None
+                     or prior["limit"] >= entry["limit"]
+                     or len(prior["messages"]) < entry["limit"])):
+            cached[entry["id"]] = prior["messages"]
+        else:
+            to_fetch.append(entry)
+    fetched = {cid: (msgs, None, True)
+               for cid, msgs in cached.items()}
+    fetched.update(dict(zip(
+        (entry["id"] for entry in to_fetch),
+        ((raw, exc, False) for raw, exc in _parallel(
+            lambda entry: fetch_plan_entry(token, entry), to_fetch)))))
     for entry in plan:
         cid = entry["id"]
         if entry.get("container"):
             fetched_channels.append(
                 fetched_channel(entry, 0, container=True))
             continue
-        raw_list, exc = fetched[cid]
+        raw_list, exc, is_cached = fetched[cid]
         if exc is not None:
             detail = (f"HTTP {exc.code}"
                       if isinstance(exc, urllib.error.HTTPError)
@@ -582,13 +625,14 @@ def main():
         # truncated_possible: 「長期候補なし」判定に使わない印
         fetched_channels.append(fetched_channel(
             entry, len(raw_list),
-            truncated_possible=len(raw_list) >= entry["limit"]))
+            truncated_possible=len(raw_list) >= entry["limit"],
+            cached=is_cached))
         thread = entry.get("thread")
         for raw in raw_list:
             if str(raw.get("id")) in seen_message_ids:
                 continue
             seen_message_ids.add(str(raw.get("id")))
-            msg = normalise(
+            msg = dict(raw) if is_cached else normalise(
                 raw, bot_id, notes_ref, response_cfg,
                 (config.get("required_role") or {}).get("id"),
                 (config.get("ml_crew_role") or {}).get("id"))
