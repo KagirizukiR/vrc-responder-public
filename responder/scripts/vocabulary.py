@@ -1054,4 +1054,6 @@ def review_packet(repo, now=None, audit_result=None):
             "(reason必須)。拡充最大20件。"
             "削除は重複/破損/不自然のみ。"
             "報告にsummary/rejected_reasons必須"}
-  return {k: v for k, v in packet.items() if v not in ([], {})}
+  # targets/new_candidatesはcomponent契約の出力。空でも欠落させない。
+  return {k: v for k, v in packet.items()
+          if v not in ([], {}) or k in ("targets", "new_candidates")}

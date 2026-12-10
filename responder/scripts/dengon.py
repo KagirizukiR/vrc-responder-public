@@ -378,14 +378,17 @@ def _format_window(start, end):
     return fmt(start) + "から" + fmt(end) + "まで"
 
 def crew_aliases(repo):
-    permanent = os.path.join(repo, "responder", "permanent")
+    root = os.path.join(repo, "responder", "permanent")
     out = {}
-    if not os.path.isdir(permanent):
-        return out
-    for name in sorted(os.listdir(permanent)):
-        if not name.endswith(".md") or name == "INDEX.md":
+    for permanent in (os.path.join(root,"crew"),root):
+     if not os.path.isdir(permanent):
+        continue
+     for name in sorted(os.listdir(permanent)):
+        if not name.endswith(".md") or name in ("INDEX.md","vocabulary.md"):
             continue
         slug = name[:-3]
+        if slug in out:
+            continue
         aliases = {slug}
         try:
             with open(os.path.join(permanent, name),

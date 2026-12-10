@@ -100,6 +100,7 @@ def fetch_channel(token, channel_id, limit, before=None):
     return api_get(token, path)
 
 def fetch_plan_entry(token, entry):
+    # 取得は新しい順: 最新ページ→beforeで旧履歴へ回帰。
     raw_list = fetch_channel(token, entry["id"], entry["limit"])
     # 長期候補は最新100件だけでは連続制限blocked宛先に偏る。
     # reply scopeで上限到達したchannel/threadだけ、beforeで

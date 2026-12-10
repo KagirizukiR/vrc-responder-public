@@ -131,7 +131,7 @@ def _ruru_clear(text, previous_is_ruru=False):
 def ruru_named(content):
   return _ruru_clear(str(content or ""))
 def return_component(candidate_count, round_no=0, max_rounds=3):
-  """帰還: 抽出全落ちなら取得へ回帰（台帳1.4と単一正本）。"""
+  """帰還: フラグ無し抽出直後、全落ちなら取得へ回帰→beforeして回帰。"""
   dropped = not candidate_count
   back = dropped and round_no < max_rounds
   return {"all_dropped": dropped, "return_to_acquisition": back,
