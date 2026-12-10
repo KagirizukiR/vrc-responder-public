@@ -78,12 +78,12 @@ def api_get(token, path):
                 delay = attempt + 1
             time.sleep(min(max(delay, 0.1), 5.0))
 
-def _parallel(fn, items):
+def _parallel(fn, items, workers=MAX_WORKERS):
     items = list(items)
     if not items:
         return []
     with ThreadPoolExecutor(
-            max_workers=min(MAX_WORKERS, len(items))) as pool:
+            max_workers=min(workers, len(items))) as pool:
         futures = [pool.submit(fn, item) for item in items]
         out = []
         for fut in futures:
@@ -703,7 +703,7 @@ def main():
                     token, gc["id"],
                     limit=100 if gc["id"] in target_ids else 25,
                     pages=2 if gc["id"] in target_ids else 1),
-                parents)):
+                parents, workers=4)):
             if exc is not None:
                 if gc["id"] in target_ids or \
                         gc["type"] in CONTAINER_TYPES:
