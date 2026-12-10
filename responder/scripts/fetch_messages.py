@@ -579,14 +579,16 @@ def stage_mention_scan(messages):
                 msg.pop(k, None)
     return messages
 
+_prior_cache={}
 def _prior_snapshot(output_dir):
+    if output_dir in _prior_cache: return _prior_cache[output_dir]
     try:
         names = sorted(n for n in os.listdir(output_dir)
                        if n.startswith("snapshot-")
                        and n.endswith(".json"))
         with open(os.path.join(output_dir, names[-1]),
                   encoding="utf-8") as fh:
-            return json.load(fh)
+            data=json.load(fh); _prior_cache[output_dir]=data; return data
     except (OSError, ValueError, IndexError):
         return {}
 
@@ -714,8 +716,11 @@ def main():
         def note_thread(raw_thread, archived):
             tid = str(raw_thread.get("id"))
             if tid in discovered:
-                if archived:
-                    discovered[tid]["archived"] = True
+                discovered[tid]["archived"] = archived
+                if not archived:
+                    discovered[tid]["last_message_id"] = (
+                        str(raw_thread["last_message_id"])
+                        if raw_thread.get("last_message_id") else None)
                 return
             parent_id = str(raw_thread.get("parent_id"))
             discovered[tid] = {
@@ -729,6 +734,9 @@ def main():
                     if raw_thread.get("last_message_id") else None),
             }
 
+        for th in _prior_snapshot(args.output_dir).get("threads") or []:
+            if th.get("archived") and th.get("parent_id") not in target_ids:
+                note_thread(th, True)
         try:
             for th in fetch_active_threads(token, guild_id):
                 note_thread(th, False)
@@ -740,8 +748,11 @@ def main():
                   file=sys.stderr)
         # 長期候補が連続blocked宛先へ集中しないよう、対象forum
         # だけarchivedを深く取る。取得は並列、結果はguild順。
+        # 非対象archivedは前回snapshot再利用。新規発言でactive化し
+        # active取得へ出るため、全parent再探索はsnapshot律速になる。
         parents = [gc for gc in guild_channels
-                   if gc["type"] in THREAD_PARENT_TYPES]
+                   if gc["id"] in target_ids
+                   and gc["type"] in THREAD_PARENT_TYPES]
         for gc, (archived, exc) in zip(parents, _parallel(
                 lambda gc: fetch_archived_public_threads(
                     token, gc["id"],
