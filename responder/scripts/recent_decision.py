@@ -277,24 +277,31 @@ def main():
     REPO, "responder", "periodic", "decision.json"))
   parser.add_argument("--longterm-output", default=os.path.join(
     REPO, "responder", "longterm", "decision.json"))
+  parser.add_argument("--modes", default="recent,periodic,longterm")
+  parser.add_argument("--no-side-effects", action="store_true")
   args = parser.parse_args()
-
-  record_nonhuman_rejections(args.snapshot, args.ledger,
-               args.config)
-  queue_voice_greetings(args.snapshot, args.ledger, args.config)
+  modes = tuple(m.strip() for m in args.modes.split(",")
+                if m.strip() in ("recent", "periodic", "longterm"))
+  if not modes:
+    parser.error("--modes must include recent/periodic/longterm")
+  if not args.no_side_effects:
+    record_nonhuman_rejections(args.snapshot, args.ledger,
+                 args.config)
+    queue_voice_greetings(args.snapshot, args.ledger, args.config)
   results, broadcast_due = run_selections(
-    args.snapshot, args.ledger, args.config,
-    ("recent", "periodic", "longterm"))
+    args.snapshot, args.ledger, args.config, modes)
   # 調停: 投稿フォールバックは全モード合算で候補ゼロのとき
   # だけ、recent decision に1回だけ付ける。
   any_candidate = any(
     r.get("decision") == "reply" or r.get("targets")
     or r.get("target") for r in results.values())
-  all_fallback = all(r.get("fallback_post")
-           for r in results.values())
-  for mode, output in (("recent", args.output),
-            ("periodic", args.periodic_output),
-            ("longterm", args.longterm_output)):
+  all_fallback = (len(modes) == 3 and all(
+           r.get("fallback_post") for r in results.values()))
+  outputs = {"recent": args.output,
+             "periodic": args.periodic_output,
+             "longterm": args.longterm_output}
+  for mode in modes:
+    output = outputs[mode]
     write_decision(output, decision_record(
       args.snapshot, results[mode],
       fallback_allowed=(mode == "recent" and all_fallback

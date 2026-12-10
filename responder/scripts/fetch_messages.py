@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -134,12 +135,24 @@ def fetch_active_threads(token, guild_id):
     data = api_get(token, f"/guilds/{guild_id}/threads/active")
     return (data or {}).get("threads", []) or []
 
-def fetch_archived_public_threads(token, channel_id, limit=25):
-    data = api_get(
-        token,
-        f"/channels/{channel_id}/threads/archived/public"
-        f"?limit={limit}")
-    return (data or {}).get("threads", []) or []
+def fetch_archived_public_threads(token, channel_id, limit=25,
+                                  pages=1):
+    threads, before = [], None
+    for _ in range(max(1, pages)):
+        path = (f"/channels/{channel_id}/threads/archived/public"
+                f"?limit={limit}")
+        if before:
+            path += "&before=" + urllib.parse.quote(before)
+        data = api_get(token, path) or {}
+        batch = data.get("threads", []) or []
+        threads.extend(batch)
+        if not data.get("has_more") or not batch:
+            break
+        before = ((batch[-1].get("thread_metadata") or {})
+                  .get("archive_timestamp"))
+        if not before:
+            break
+    return threads
 
 def fetch_member_roles(token, guild_id, user_id):
     member = api_get(token, f"/guilds/{guild_id}/members/{user_id}")
@@ -343,6 +356,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--output-dir", default=DEFAULT_OUT_DIR)
+    parser.add_argument("--suffix", default="")
     args = parser.parse_args()
 
     token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
@@ -456,8 +470,12 @@ def main():
             if gc["type"] not in THREAD_PARENT_TYPES:
                 continue
             try:
+                # 長期候補が連続blocked宛先へ集中しないよう、
+                # 対象forumだけarchivedを深く取る。
                 archived = fetch_archived_public_threads(
-                    token, gc["id"])
+                    token, gc["id"],
+                    limit=100 if gc["id"] in target_ids else 25,
+                    pages=4 if gc["id"] in target_ids else 1)
             except Exception as exc:  # noqa: BLE001
                 if gc["id"] in target_ids or \
                         gc["type"] in CONTAINER_TYPES:
@@ -470,8 +488,11 @@ def main():
                 continue
             for th in archived:
                 note_thread(th, True)
-        threads_sorted = sorted(discovered.values(),
-                                key=lambda t: t["id"], reverse=True)
+        # reply対象threadをmention_scanより先に残す。
+        threads_sorted = sorted(
+            discovered.values(),
+            key=lambda t: (t["parent_id"] in target_ids,
+                           int(t["id"])), reverse=True)
         for th in threads_sorted[:MAX_THREADS]:
             scope = "reply" if th["parent_id"] in target_ids \
                 else "mention_scan"
@@ -702,7 +723,10 @@ def main():
         "messages": messages,
     }
     os.makedirs(args.output_dir, exist_ok=True)
-    name = "snapshot-" + now.strftime("%Y%m%d-%H%M%S") + ".json"
+    suffix = "".join(c for c in (args.suffix or "")
+                     if c.isalnum() or c in "-_")
+    name = ("snapshot-" + now.strftime("%Y%m%d-%H%M%S")
+            + ("-" + suffix if suffix else "") + ".json")
     path = os.path.join(args.output_dir, name)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(snapshot, fh, ensure_ascii=False,
