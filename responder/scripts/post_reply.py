@@ -33,6 +33,28 @@ def load_json(path, default):
       return json.load(fh)
   except (OSError, ValueError):
     return default
+def reconcile_post_lanes(ledger, archive_dir):
+  """既存laneはarchive/wake enqueued証拠がある分だけ補完。"""
+  missing=[p for p in ledger.get("posts") or [] if not p.get("lane")]
+  if not missing:return 0
+  wake=load_json(os.environ.get("RURU_WAKE_LEDGER") or os.path.expanduser(
+    "~/workspace/goals/discord-auto-posting-for-task-results/"
+    "hidden_files/responder/gateway/wake_ledger.json"),{})
+  targets=wake.get("targets") or {};filled=0
+  for post in missing:
+    arch=load_json(os.path.join(archive_dir,"%s-%s.json"%(
+      post.get("kind"),post.get("target_message_id"))),{})
+    lane=arch.get("lane")
+    if not lane:
+      e=targets.get(str(post.get("target_message_id"))) or {}
+      try:posted=parse_ts(post.get("posted_at")).timestamp()
+      except Exception:posted=0
+      if e.get("close_reason")=="enqueued" and e.get("lane") and \
+          abs(posted-float(e.get("closed_epoch") or 0))<=180 and \
+          (not e.get("component") or e.get("component")==post.get("component")):
+        lane=e["lane"]
+    if lane:post["lane"]=lane;filled+=1
+  return filled
 def save_json(path, data):
   if isinstance(data, dict) and "posts" in data:
     old = load_json(path, {})
@@ -318,6 +340,7 @@ def _main_locked():
   failed_ids |= {
     f"reaction:{x}" for x in ledger["reaction_failed_ids"]}
   ledger.setdefault("duplicate_incidents", [])
+  _lane_filled=reconcile_post_lanes(ledger,args.archive_dir)
   intents = ledger.setdefault("posting_intents", {})
   posted_keys = {str(p.get("dedupe_key") or
       f"{p.get('kind','reply')}:{p.get('target_message_id','')}")
@@ -427,7 +450,7 @@ def _main_locked():
           if existing:
             break
       if existing:
-        ledger["posts"].append({"posted_at": now.isoformat(), "kind": kind, "dedupe_key": key, "channel_id": channel_id, "target_message_id": target, "bot_message_id": existing, "reason": item.get("reason", ""), "component": item.get("component", ""), "resend": False, "dry_run": False, "recovered_intent": True})
+        ledger["posts"].append({"posted_at": now.isoformat(), "kind": kind, "dedupe_key": key, "channel_id": channel_id, "target_message_id": target, "bot_message_id": existing, "reason": item.get("reason", ""), "component": item.get("component", ""), "lane": item.get("lane") or "unknown", "resend": False, "dry_run": False, "recovered_intent": True})
         if kind == "transfer":
           ledger["transfer_message_ids"].append(target)
           transferred.add(target)
@@ -532,6 +555,7 @@ def _main_locked():
           "emoji": emoji,
           "reason": item.get("reason", ""),
           "component": item.get("component", ""),
+          "lane": item.get("lane") or "unknown",
           "resend": bool(r_resend),
           "dry_run": bool(args.dry_run),
         })
@@ -698,7 +722,7 @@ def _main_locked():
       try:existing=find_existing_post(token,str(item.get("forward_to_channel_id") or channel_id),config.get("bot_application_id"),target,content)
       except Exception:existing=""
       if existing:
-        ledger["posts"].append({"posted_at":now.isoformat(),"kind":kind,"dedupe_key":key,"channel_id":channel_id,"target_message_id":target,"bot_message_id":existing,"reason":item.get("reason",""),"component":item.get("component",""),"resend":False,"dry_run":False,"recovered_existing":True,"exempt_kind":item.get("exempt_kind")})
+        ledger["posts"].append({"posted_at":now.isoformat(),"kind":kind,"dedupe_key":key,"channel_id":channel_id,"target_message_id":target,"bot_message_id":existing,"reason":item.get("reason",""),"component":item.get("component",""),"lane":item.get("lane") or "unknown","resend":False,"dry_run":False,"recovered_existing":True,"exempt_kind":item.get("exempt_kind")})
         if target not in replied:ledger["replied_message_ids"].append(target);replied.add(target)
         intents[key]=None;posted_keys.add(key);consume_revival();changed=True;archive_file(args.archive_dir);print("already posted on Discord",target);continue
     if item.get("exempt_kind") == "vc_greeting":
@@ -734,7 +758,7 @@ def _main_locked():
     fallback = ""
     posted_channel = channel_id
     forward_to = str(item.get("forward_to_channel_id") or "")
-    if kind != "reply":
+    if kind != "reply" or item.get("suppress_forward_fallback"):
       forward_to = ""
     else:
       # 既存queue含め最終段でconfig機械routeへ上書き（対象channel誤転送防止）
@@ -747,7 +771,8 @@ def _main_locked():
           _snap=load_json(os.path.join(_inbox,_names[0]),{}) if _names else {}
           _parent=next((t.get("parent_id") for t in _snap.get("threads") or [] if str(t.get("id"))==channel_id),None) or next((m.get("parent_id") for m in _snap.get("messages") or [] if str(m.get("channel_id"))==channel_id),None)
         _ch,_fw=_components.route_for_channel(channel_id,config,item.get("mention_kind"),component,parent_id=_parent)
-        forward_to=_fw or ""
+        # content-less等suppress指定は転送しない（その場plain→失敗時退役）
+        forward_to="" if item.get("suppress_forward_fallback") else (_fw or "")
       except Exception:
         pass
     if not args.dry_run:
@@ -874,7 +899,7 @@ def _main_locked():
       "target_message_id": target,
       "bot_message_id": bot_message_id,
       "reason": item.get("reason", ""),
-      "component": component or "", "api_label": item.get("api_label"), "mention_kind": item.get("mention_kind"),
+      "component": component or "", "lane": item.get("lane") or "unknown", "api_label": item.get("api_label"), "mention_kind": item.get("mention_kind"),
       "resend": bool(is_resend),
       "dry_run": bool(args.dry_run),
       **({"fallback": fallback} if fallback else {}),
