@@ -368,6 +368,31 @@ def stage_mention_scan(messages):
                 msg.pop(k, None)
     return messages
 
+def prior_reference_cache(output_dir):
+    """前回snapshotの参照本体を再利用し、個別取得を新規分だけに絞る。
+    参照先の発言者・webhook有無は不変なので機械キャッシュで安全。"""
+    try:
+        names = sorted(n for n in os.listdir(output_dir)
+                       if n.startswith("snapshot-")
+                       and n.endswith(".json"))
+    except OSError:
+        return {}
+    if not names:
+        return {}
+    try:
+        with open(os.path.join(output_dir, names[-1]),
+                  encoding="utf-8") as fh:
+            prior = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    cache = {}
+    for msg in prior.get("messages") or []:
+        ref_id = msg.get("referenced_message_id")
+        ref = msg.get("referenced_message")
+        if ref_id and ref is not None:
+            cache[(str(msg.get("channel_id")), str(ref_id))] = ref
+    return cache
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=None)
@@ -634,8 +659,9 @@ def main():
         if key not in seen_ref_keys:
             seen_ref_keys.add(key)
             ref_keys.append(key)
+    ref_cache = prior_reference_cache(args.output_dir)
+    ref_keys = [k for k in ref_keys if k not in ref_cache]
     referenced_fallback_count = len(ref_keys)
-    ref_cache = {}
     for key, (raw_ref, exc) in zip(ref_keys, _parallel(
             lambda k: fetch_single_message(token, k[0], k[1]),
             ref_keys)):
