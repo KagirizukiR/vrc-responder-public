@@ -31,7 +31,7 @@ voluntary_action=_load_sibling("voluntary_action")
 phase_timing=_load_sibling("phase_timing")
 third_structure=_load_sibling("third_structure")
 
-DEFAULT_LIMITS={"recent_window_hours":3,"recent_max_simultaneous_replies":3,"recent_max_posts_per_hour":30,"periodic_max_posts_per_hour":20,"longterm_band_edges_hours":[168,720,2160,4320,8760,26280,43800,87600],"recent_post_max_per_hour":30,"periodic_longterm_max_per_hour":20,"interval_seconds":0,"combined_max_posts_per_hour":50,"cooldown_minutes":0,"periodic_min_age_hours":3,"periodic_band_edges_hours":[3,6,12,24,72,168],"random_probability":1.0,"max_consecutive_text_replies":2,"periodic_min_interval_minutes":10,"longterm_min_interval_minutes":30}
+DEFAULT_LIMITS={"recent_window_hours":3,"recent_max_simultaneous_replies":3,"recent_max_posts_per_hour":30,"periodic_max_posts_per_hour":20,"longterm_band_edges_hours":[168,720,2160,4320,8760,26280,43800,87600],"recent_post_max_per_hour":30,"periodic_longterm_max_per_hour":20,"interval_seconds":0,"combined_max_posts_per_hour":50,"cooldown_minutes":0,"periodic_min_age_hours":3,"periodic_band_edges_hours":[3,6,12,24,72,168],"random_probability":1.0,"max_consecutive_text_replies":2}
 
 STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
 
@@ -573,24 +573,6 @@ def _recent_random_posts(ledger, count=20):
     posts.sort(key=lambda p: str(p.get("posted_at") or ""))
     return list(reversed(posts[-count:]))
 
-def component_interval_blocked(ledger, component, limits, now):
-    try:
-        minutes = float(
-            limits.get(f"{component}_min_interval_minutes", 0) or 0)
-    except (TypeError, ValueError):
-        minutes = 0
-    if minutes <= 0:
-        return False
-    for post in _recent_random_posts(ledger, count=200):
-        if post.get("component") != component:
-            continue
-        try:
-            posted = parse_ts(post.get("posted_at"))
-        except (TypeError, ValueError):
-            continue
-        return (now - posted).total_seconds() < minutes * 60
-    return False
-
 def diversify_queue(queue, ledger, snapshot_by_id):
     if len(queue) < 2:
         return queue
@@ -870,11 +852,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "no_longterm_candidates",
                           component="longterm")
         stage_start, queue = staged
-        if component_interval_blocked(
-                ledger, "longterm", limits, now):
-            return result("none", "component_interval",
-                          component="longterm",
-                          stage_hours=stage_start)
         if not components.random_gate(
                 rng, limits["random_probability"]):
             return result("none", "random_gate",
@@ -893,11 +870,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
         ledger, snapshot_by_id, config, "periodic")
     if banded:
         band_ceiling, queue = banded
-        if component_interval_blocked(
-                ledger, "periodic", limits, now):
-            return result("none", "component_interval",
-                          component="periodic",
-                          stage_hours=band_ceiling)
         if b2caps["periodic_blocked"]:
             return result("none", "hourly_cap",
                           component="periodic",
@@ -925,11 +897,6 @@ def decide(snapshot, ledger, config, now, rng, probability,
         ledger, snapshot_by_id, config, "longterm")
     if staged and not b2caps["longterm_blocked"]:
         stage_start, queue = staged
-        if component_interval_blocked(
-                ledger, "longterm", limits, now):
-            return result("none", "component_interval",
-                          component="longterm",
-                          stage_hours=stage_start)
         if components.random_gate(rng, limits["random_probability"]):
             targets, contexts = _wake_targets(
                 queue, "longterm", pl_room, snapshot_by_id, config)
