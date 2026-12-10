@@ -146,10 +146,10 @@ def _participant_candidate(raw, bot_id, excluded, config):
         return False
     if "author_has_required_role" in raw or \
             "author_has_ml_crew_role" in raw:
-        known = [raw.get("author_has_required_role"),
-                 raw.get("author_has_ml_crew_role")]
-        return any(v is True for v in known) or \
-            any(v is None for v in known)
+        # 選出側と同じくロール不明(None)は候補に数えない。
+        # 数えると帰還取得が止まり定期が内部ログだけになる。
+        return raw.get("author_has_required_role") is True or \
+            raw.get("author_has_ml_crew_role") is True
     member = raw.get("member")
     if member is not None and (required or ml_crew):
         roles = {str(r) for r in member.get("roles") or []}
@@ -206,6 +206,11 @@ def _blocked_map(plan, fetched, config, bot_id, now=None):
         blocked[entry["id"]] = bool(
             not voice and trailing >= 2
             and (now - pairs[-1][0]).total_seconds() < 24 * 3600)
+    # 転送先(日記→ざつだん等)が連続制限中なら元channelもblocked。
+    for entry in plan:
+        dest = _dest_id(entry, by_id)
+        if dest in blocked:
+            blocked[entry["id"]] = blocked[dest]
     return by_id, blocked
 
 def _append_older(fetched, entry, older):
@@ -868,6 +873,18 @@ def main():
         sys.path.insert(0, HERE)
         import third_structure
         _excluded = third_structure.ledger_excluded_ids_b2(_ledger)
+        # snapshot内るる返信は実投稿証拠。台帳欠落分も帰還判定で
+        # 候補に数えない(再返信可タグは許可)。
+        for _raw_list, _exc, _cached in fetched.values():
+            for _raw in _raw_list or []:
+                if _msg_author_id(_raw) != str(bot_id):
+                    continue
+                _ref = str(_raw.get("referenced_message_id") or
+                           (_raw.get("message_reference") or {})
+                           .get("message_id") or "")
+                if _ref and not third_structure.re_replyable(
+                        _ledger, _ref):
+                    _excluded.add(_ref)
     except Exception:  # noqa: BLE001
         _excluded = []
     _return_errors, _return_rounds = acquisition_return_pages(
