@@ -220,6 +220,58 @@ def reconcile_participant_ledger(messages, ledger,
   return {"revived_rejected": revived,
           "revived_replied": revived_replied}
 
+def reconcile_posted_archive(messages, ledger, archive_items,
+                             bot_application_id=""):
+  """posted archive+snapshot bot返信証拠で台帳欠落を復元。
+
+  archive単独では実投稿と断言せず、snapshot内のるる返信
+  (referenced_message_id一致)を必須証拠にする。
+  """
+  bot_replies = {}
+  for m in messages or []:
+    if str(m.get("author_id")) != str(bot_application_id or ""):
+      continue
+    ref = str(m.get("referenced_message_id") or "")
+    if ref:
+      bot_replies.setdefault(ref, m)
+  posts = ledger.setdefault("posts", [])
+  known = {str(p.get("dedupe_key") or "") for p in posts}
+  replied = ledger.setdefault("replied_message_ids", [])
+  restored = []
+  for item in archive_items or []:
+    if item.get("kind") != "reply":
+      continue
+    target = str(item.get("target_message_id") or "")
+    key = str(item.get("dedupe_key") or ("reply:" + target))
+    evidence = bot_replies.get(target)
+    if not target or key in known or not evidence:
+      continue
+    if str(item.get("content") or "") != str(
+        evidence.get("content") or ""):
+      continue
+    posts.append({
+      "posted_at": evidence.get("timestamp"),
+      "kind": "reply", "dedupe_key": key,
+      "channel_id": str(item.get("channel_id") or
+                        evidence.get("channel_id") or ""),
+      "target_message_id": target,
+      "bot_message_id": str(evidence.get("id") or ""),
+      "reason": item.get("reason", ""),
+      "component": item.get("component", ""),
+      "resend": False, "dry_run": False,
+      "recovered_archive": True,
+      **({"digest_message_ids": item["digest_message_ids"]}
+         if item.get("digest_message_ids") else {}),
+    })
+    known.add(key)
+    for mid in item.get("digest_message_ids") or [target]:
+      if str(mid) not in replied:
+        replied.append(str(mid))
+    if target not in replied:
+      replied.append(target)
+    restored.append(target)
+  return restored
+
 def has_required_role(message, required_role_id):
   if not required_role_id:
     return True

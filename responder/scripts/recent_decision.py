@@ -159,7 +159,31 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
     config.get("bot_application_id", ""),
     {str(c["id"]) for c in config.get("channels", [])},
     (config.get("ml_crew_role") or {}).get("id"))
+  archive_dir = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(ledger_path))),
+    "posted")
+  archive_items = []
+  try:
+    names = [n for n in os.listdir(archive_dir)
+             if n.startswith("reply-") and n.endswith(".json")]
+    names.sort(key=lambda n: os.path.getmtime(
+      os.path.join(archive_dir, n)))
+    for name in names[-200:]:
+      if name.startswith("reply-") and name.endswith(".json"):
+        try:
+          with open(os.path.join(archive_dir, name),
+                    encoding="utf-8") as fh:
+            archive_items.append(json.load(fh))
+        except (OSError, ValueError):
+          continue
+  except OSError:
+    pass
   def mutate(fresh):
+    restored = components.reconcile_posted_archive(
+      snapshot.get("messages", []), fresh, archive_items,
+      config.get("bot_application_id", ""))
+    if restored:
+      print(f"ledger archive restored: {len(restored)} posts")
     reconciled = components.reconcile_participant_ledger(
       snapshot.get("messages", []), fresh,
       config.get("bot_application_id", ""),
