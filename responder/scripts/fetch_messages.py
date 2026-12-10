@@ -155,6 +155,25 @@ def _participant_candidate(raw, bot_id, excluded, config):
         return bool(roles & ({required, ml_crew} - {""}))
     return True
 
+def _random_candidate(raw, bot_id, excluded, config):
+    """定期/長期の通常候補だけ。名指し・曖昧・内部ログで帰還を止めない。"""
+    if not _participant_candidate(raw, bot_id, excluded, config):
+        return False
+    content = str(raw.get("content") or "")
+    if "るる" in content or raw.get("mentions_bot"):
+        return False
+    if any(str((m or {}).get("id")) == str(bot_id)
+           for m in raw.get("mentions") or []):
+        return False
+    ref = raw.get("referenced_message") or {}
+    if _msg_author_id(ref) == str(bot_id):
+        return False
+    # 内部ログは最低優先度。帰還判定では通常候補として数えない。
+    return not (raw.get("author_has_ml_crew_role")
+                and len(content) > 10 and content[0] == "`"
+                and content[3] == ":" and content[6] == ":"
+                and content[9] == "`")
+
 def _dest_id(entry, by_id):
     home = str((entry.get("thread") or {}).get("parent_id")
                or entry["id"])
@@ -205,15 +224,17 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
     now = now or datetime.now(timezone.utc)
     by_id, blocked = _blocked_map(plan, fetched, config, bot_id, now)
     def in_band(raw):
+        # 直近だけでは定期は全脱落。定期帯3〜168hで帰還を判定する。
         ts = _msg_ts(raw)
-        return ts is not None and now - timedelta(hours=168) <= ts <= now
+        return ts is not None and now - timedelta(hours=168) <= ts \
+            <= now - timedelta(hours=3)
     for round_no in range(max(0, int(max_rounds))):
         if any(
                 entry.get("scope") == "reply"
                 and not entry.get("container")
                 and not blocked.get(_dest_id(entry, by_id))
                 and fetched.get(entry["id"], (None, 1, False))[1] is None
-                and any(in_band(raw) and _participant_candidate(
+                and any(in_band(raw) and _random_candidate(
                     raw, bot_id, excluded, config)
                     for raw in fetched[entry["id"]][0] or [])
                 for entry in plan):
@@ -275,7 +296,7 @@ def add_longterm_boundary_pages(token, plan, fetched, config,
         if blocked.get(_dest_id(entry, by_id)):
             continue
         if any((_msg_ts(raw) or now) <= boundary
-               and _participant_candidate(raw, bot_id, excluded, config)
+               and _random_candidate(raw, bot_id, excluded, config)
                for raw in raw_list):
             continue
         stamps = [ts for raw in raw_list
