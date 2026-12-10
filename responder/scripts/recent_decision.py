@@ -159,25 +159,21 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
     config.get("bot_application_id", ""),
     {str(c["id"]) for c in config.get("channels", [])},
     (config.get("ml_crew_role") or {}).get("id"))
-  reconciled = components.reconcile_participant_ledger(
-    snapshot.get("messages", []), ledger,
-    config.get("bot_application_id", ""),
-    (config.get("ml_crew_role") or {}).get("id"))
-  revived = (reconciled["revived_rejected"]
-             + reconciled["revived_replied"])
-  rejected = ledger.setdefault("rejected_message_ids", [])
-  known = {str(x) for x in rejected}
-  added = [i for i in ids if i not in known]
-  if not added and not revived:
-    return 0
-  rejected.extend(added)
-  tmp = ledger_path + ".tmp"
-  with open(tmp, "w", encoding="utf-8") as fh:
-    json.dump(ledger, fh, ensure_ascii=False, separators=(",", ":"),
-         sort_keys=True)
-    fh.write("\n")
-  os.replace(tmp, ledger_path)
-  print(f"rejected ledger: +{len(added)} non-human ids, revived {len(revived)} ml-crew ids")
+  def mutate(fresh):
+    reconciled = components.reconcile_participant_ledger(
+      snapshot.get("messages", []), fresh,
+      config.get("bot_application_id", ""),
+      (config.get("ml_crew_role") or {}).get("id"))
+    revived = (reconciled["revived_rejected"]
+               + reconciled["revived_replied"])
+    rejected = fresh.setdefault("rejected_message_ids", [])
+    known = {str(x) for x in rejected}
+    added = [i for i in ids if i not in known]
+    rejected.extend(added)
+    return added, revived
+  added, revived = components.update_ledger(ledger_path, mutate)
+  if added or revived:
+    print(f"rejected ledger: +{len(added)} non-human ids, revived {len(revived)} ml-crew ids")
   return len(added) + len(revived)
 
 def queue_voice_greetings(snapshot_path, ledger_path, config_path,

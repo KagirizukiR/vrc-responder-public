@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 
+import fcntl
+import json
 import os
 import random
 import re
@@ -8,6 +10,24 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 API_VERSION = 1
+def update_ledger(path, mutate):
+  """台帳書込の単一lock。lock下で再読込してから変更し巻戻しを防ぐ。"""
+  os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+  with open(path + ".lock", "a+", encoding="utf-8") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+      with open(path, encoding="utf-8") as fh:
+        ledger = json.load(fh)
+    except (OSError, ValueError):
+      ledger = {}
+    result = mutate(ledger)
+    tmp = path + ".tmp-%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as fh:
+      json.dump(ledger, fh, ensure_ascii=False,
+        separators=(",", ":"), sort_keys=True)
+      fh.write("\n"); fh.flush(); os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    return result
 def _dict(v):
   return v if isinstance(v, dict) else {}
 
