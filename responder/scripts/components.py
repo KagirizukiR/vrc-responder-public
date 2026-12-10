@@ -83,26 +83,22 @@ def is_participant_message(message, bot_application_id="",
     return True
   return is_ml_crew_message(msg, ml_crew_role_id)
 
-_INTERNAL_LOG_RE = re.compile(
-  r"^`\d{2}:\d{2}:\d{2}`\s+"
-  r"(?:\*\*(?:reply|react|post|log|sleep)\*\*|🗂\s)")
-
+_INTERNAL_LOG_RE = re.compile(r"^`\d{2}:\d{2}:\d{2}`(?:\s|$)")
 def is_internal_log_message(message, ml_crew_role_id=None):
-  """媒体船員の内部ログ形式。ロール照合のみ、名前・ID名指し禁止。"""
-  msg = _dict(message)
-  return is_ml_crew_message(msg, ml_crew_role_id) and bool(
-    _INTERNAL_LOG_RE.match(str(msg.get("content") or "")))
-
+  # 媒体船員のシステムデータ出力。抽出では最低優先度、cap消費0。
+  return is_ml_crew_message(message, ml_crew_role_id) and bool(
+    _INTERNAL_LOG_RE.match(str(_dict(message).get("content") or "")))
+def _internal_log_priority(message):
+  msg=_dict(message)
+  return bool(msg.get("internal_log") or (
+    msg.get("author_bot") and _INTERNAL_LOG_RE.match(
+      str(msg.get("content") or ""))))
 def participant_extract(messages, bot_application_id="",
                         ml_crew_role_id=None):
-  # 人間抽出: 内部ログは除外せず最低優先度（通常候補の後ろ）。
-  kept = [msg for msg in (messages or [])
-          if is_participant_message(
-            msg, bot_application_id, ml_crew_role_id)]
-  return ([m for m in kept
-           if not is_internal_log_message(m, ml_crew_role_id)]
-          + [m for m in kept
-             if is_internal_log_message(m, ml_crew_role_id)])
+  kept=[msg for msg in (messages or [])
+    if is_participant_message(msg, bot_application_id, ml_crew_role_id)]
+  return sorted(kept, key=lambda m: is_internal_log_message(
+    m, ml_crew_role_id))
 
 human_extract = participant_extract
 
@@ -115,73 +111,61 @@ _RURU_REQUEST = (
   r"しってる|きこえる|たすけて|てつだって|かくにん|きて|"
   r"こたえて|かわいい|すき|だいすき|えらい|すごい|"
   r"がんばって|おつかれ|ただいま|おかえり)")
-_RURU_NAMED = re.compile(
-  r"(?:^|[\s、。！？!?・…「『（(]|ねえ|おい|あの|ちょっと)"
-  r"るる(?:ちゃん|さん)?(?:ー+|〜+)?"
-  r"(?:$|[\s、。！？!?・…」』）)]"
-  r"|(?=" + _RURU_REQUEST + r")"
-  r"|[\s、。！？!?・…]*(?=" + _RURU_REQUEST + r")"
-  r"|(?=[\u4e00-\u9fff]{1,4}して))")
-
-def ruru_named(content):
-  # るるむ/るるあ等の複合・るるが/は等の言及は負例として落とす。
-  text = str(content or "")
+_RURU_CLEAR_TAIL = re.compile(
+  r"^(?:ちゃん|さん)?(?:ー+|〜+)?(?:$|[\s、。！？!?・…」』）)]"
+  r"|[\u4e00-\u9fff]"
+  r"|は|が|を|に|へ|と|も|で|か|だ|の|っ|って|こと|もの"
+  r"|でも|だから|そして|けど|けれど|しかし|また|それで"
+  r"|かわいい|すき|だいすき|えらい|すごい|"
+  + _RURU_REQUEST[3:])
+_EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+def _ruru_clear(text, previous_is_ruru=False):
   for m in re.finditer("るる", text):
+    if m.start() == 0 or previous_is_ruru:
+      return True
     tail = text[m.end():]
-    if text[m.start()-1:m.start()] in ("「", "『") \
-        and tail[:1] in ("」", "』") and len(tail) > 1:
-      continue  # 引用・メタ言及
-    if _RURU_NAMED.search(text[max(0, m.start()-4):m.end()+16]):
+    stripped = re.sub(r"^(?:ちゃん|さん)?(?:ー+|〜+)?", "", tail)
+    if _RURU_CLEAR_TAIL.match(tail) or _EMOJI_RE.match(stripped):
       return True
   return False
-
+def ruru_named(content):
+  return _ruru_clear(str(content or ""))
 def return_component(candidate_count, round_no=0, max_rounds=3):
-  """帰還: 抽出全落ちなら取得へ回帰（台帳1.4と単一正本）。
-
-  抽出モジュール群のフラグ無し抽出と定義の間に置く。候補が
-  残れば定義→文脈→decision→生成へ進み、全落ちかつ巡回上限
-  未満なら即座に取得モジュール群へ回帰する。"""
+  """帰還: 抽出全落ちなら取得へ回帰（台帳1.4と単一正本）。"""
   dropped = not candidate_count
   back = dropped and round_no < max_rounds
   return {"all_dropped": dropped, "return_to_acquisition": back,
           "round": round_no, "max_rounds": max_rounds,
           "next_phase": "acquisition" if back else "definition"}
-
 def flagless_response_detect(message, bot_application_id="",
-                             ml_crew_role_id=None):
-  """抽出内フラグ無し検出: 明瞭=応答/曖昧=応答(曖昧)+LLM/他=通常。"""
+                             ml_crew_role_id=None,
+                             previous_message=None):
+  """時間抽出と帰還の間: 明瞭/曖昧は以下抽象をskipし文脈へ。"""
   msg = _dict(message)
-  none = {"classification": "none", "kind": None,
-          "api_label": None, "llm_review_required": False}
-  if not is_participant_message(
-      msg, bot_application_id, ml_crew_role_id):
-    return none
-  text = str(msg.get("content") or "")
-  # 内部ログは応答化せず、通常候補の最低優先度へ回す。
+  base = {"kind": None, "api_label": None,
+          "llm_review_required": False,
+          "skip_abstract_modules": False,
+          "next_phase": "pass_through", "internal_log": False}
+  if not is_participant_message(msg, bot_application_id, ml_crew_role_id):
+    return {"classification": "none", **base}
   if is_internal_log_message(msg, ml_crew_role_id):
-    return none
-  if ruru_named(text):
+    return {"classification": "third_party", **base, "internal_log": True}
+  text = str(msg.get("content") or "")
+  if "るる" not in text:
+    return {"classification": "third_party", **base}
+  prev = _dict(previous_message)
+  previous_is_ruru = bool(bot_application_id) and str(
+    prev.get("author_id") or "") == str(bot_application_id)
+  if _ruru_clear(text, previous_is_ruru):
     return {"classification": "clear", "kind": "ruru_named",
-            "api_label": "応答", "llm_review_required": False}
-  for m in re.finditer("るる", text):
-    tail = text[m.end():]
-    if not tail or tail[0] in "むあがはをにへともでかだっの" \
-        or re.match(r"(?:ちゃん|さん)(?:は|が|を|に|へ|と|も|で|か|だ|の|って)", tail) \
-        or tail.startswith(("って", "こと", "もの", "みたい", "らしい")) \
-        or not ("ぁ" <= tail[0] <= "ん"):
-      continue
-    before = text[m.start()-1:m.start()]
-    if before in ("「", "『") and tail[:1] in ("」", "』"):
-      continue
-    if before and before not in " \t\n、。！？!?・…「『（(" \
-        and not text[:m.start()].endswith(
-            ("ねえ", "おい", "あの", "ちょっと")):
-      continue
-    return {"classification": "ambiguous",
-            "kind": "ruru_named_ambiguous",
-            "api_label": "応答(曖昧)",
-            "llm_review_required": True}
-  return none
+            "api_label": "応答", "llm_review_required": False,
+            "skip_abstract_modules": True,
+            "next_phase": "context", "internal_log": False}
+  return {"classification": "ambiguous",
+          "kind": "ruru_named_ambiguous",
+          "api_label": "応答(曖昧)", "llm_review_required": True,
+          "skip_abstract_modules": True,
+          "next_phase": "context", "internal_log": False}
 
 def nonhuman_rejection_ids(messages, bot_application_id="",
              target_channel_ids=None, ml_crew_role_id=None):
@@ -354,7 +338,7 @@ def recent_pool(candidates, window_hours, now):
     age_hours = (now - parse_ts(ts)).total_seconds() / 3600.0
     if 0 <= age_hours < window:
       pool.append((parse_ts(ts), msg))
-  pool.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
+  pool.sort(key=lambda pair: (_internal_log_priority(pair[1]), pair[0], _message_id(pair[1])))
   return [msg for _ts, msg in pool]
 
 def band_groups(candidates, edges, now, closed_end):
@@ -376,7 +360,7 @@ def band_groups(candidates, edges, now, closed_end):
   def grp(band):
     edge = edges[band + 1] if closed_end else edges[band]
     return (int(edge) if edge.is_integer() else edge), sorted(
-      by_band[band], key=lambda p: (p[0], _message_id(p[1])))
+      by_band[band], key=lambda p: (_internal_log_priority(p[1]), p[0], _message_id(p[1])))
   return [grp(b) for b in sorted(by_band)]
 
 def interleave_band_groups(groups, rotation=0):

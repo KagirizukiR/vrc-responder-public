@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import sys
-import re
 import time
 import urllib.error
 import urllib.parse
@@ -138,12 +137,6 @@ def _participant_candidate(raw, bot_id, excluded, config):
              (raw.get("member") or {}).get("roles") or []}
     ml_bot = bool(ml_crew and (raw.get("author_has_ml_crew_role")
                                 or ml_crew in roles))
-    # 内部ログは最低優先度: 帰還取得を止める通常候補に数えない。
-    if ml_bot and re.match(
-            r"^`\d{2}:\d{2}:\d{2}`\s+"
-            r"(?:\*\*(?:reply|react|post|log|sleep)\*\*|🗂\s)",
-            str(raw.get("content") or "")):
-        return False
     if (str(raw.get("id")) in excluded or raw.get("webhook_id")
             or ((raw.get("author_bot") or author.get("bot"))
                 and not ml_bot)

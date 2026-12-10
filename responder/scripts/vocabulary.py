@@ -69,6 +69,8 @@ def _clean_own_text(text):
     return ""
   if text.startswith(("リプライ元:", "やり取り:")):
     return ""
+  text = re.sub(r"\n対象:.*$", "", text, flags=re.S)
+  text = re.sub(r"\n対象:.*$", "", text, flags=re.S)
   text = re.sub(r"https?://\S+|<@!?\d+>", "", text).strip()
   return text if len(text) >= 3 else ""
 def collect_own_texts(repo, snapshot_limit=12):
@@ -139,7 +141,8 @@ def _phrase_hit(kind, phrase, text):
   return phrase in text
 def _audit_signature(repo):
   # 全走査(約1.3秒)をpacket/enqueue毎に繰り返さない機械キャッシュ鍵。
-  parts = []
+  code = os.stat(__file__)
+  parts = [("vocabulary.py", code.st_size, code.st_mtime_ns)]
   for rel, suffix in (("responder/posted", ".json"),
       ("news/note", ".md"), ("responder/inbox", ".json")):
     folder = os.path.join(repo, rel)

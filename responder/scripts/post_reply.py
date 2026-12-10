@@ -606,7 +606,7 @@ def _main_locked():
         component = item["component"]
       else:
         component = "periodic"
-    exempt = cap_accounting.is_exempt_post(item)
+    exempt = cap_accounting.is_exempt_post(item) or item.get("internal_log") or item.get("internal_log")
     if (kind == "reply" and not exempt
         and item.get("reason") not in ("mention",
                        "dengon_ack")
@@ -883,7 +883,7 @@ def _main_locked():
         "vc_event_message_id", "vc_event_at",
         "vc_greeting_kind", "vocab_category",
         "vocab_expression", "mention_allowed",
-        "exempt_kind", "cap_exempt",
+        "exempt_kind", "cap_exempt", "internal_log", "internal_log",
         "consecutive_exempt")
        if item.get(k)}),
       **({"digest_message_ids": digest_ids,

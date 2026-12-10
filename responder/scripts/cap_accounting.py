@@ -7,27 +7,19 @@ CAP_WINDOW = timedelta(minutes=60)
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
-EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder","internal_log")
-CONSECUTIVE_EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder")
+EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder")
 
 def is_exempt_post(post):
-    # cap免除。内部ログはcap消費0だが連続制限は免除しない。
     return bool(
         post.get("cap_exempt") or post.get("consecutive_exempt")
         or post.get("exempt_kind") in EXEMPT_KINDS
-        or post.get("vc_participant_id"))
-
-def is_consecutive_exempt_post(post):
-    return bool(
-        post.get("consecutive_exempt")
-        or post.get("exempt_kind") in CONSECUTIVE_EXEMPT_KINDS
         or post.get("vc_participant_id"))
 
 def consecutive_exempt_bot_message_ids(ledger):
     return {
         str(post.get("bot_message_id"))
         for post in (ledger or {}).get("posts", [])
-        if is_consecutive_exempt_post(post) and post.get("bot_message_id")}
+        if is_exempt_post(post) and post.get("bot_message_id")}
 
 def duplicate_targets(ledger):
     counts = {}
@@ -71,7 +63,7 @@ def new_incidents(ledger, now):
         })
     return incidents
 
-def counted_random_posts(ledger):
+def counted_random_posts(ledger, internal_log_target_ids=None):
     dup = duplicate_targets(ledger)
     # 再返信可で許可された2回目の投稿は重複事故ではない。
     try:
@@ -80,8 +72,6 @@ def counted_random_posts(ledger):
                if not third_structure.re_replyable(ledger, t)}
     except ImportError:
         pass
-    internal_targets = {
-        str(x) for x in ledger.get("internal_log_target_ids") or []}
     counted = []
     for post in ledger.get("posts", []):
         if post.get("kind", "reply") != "reply":
@@ -91,8 +81,9 @@ def counted_random_posts(ledger):
                 post.get("component") == "response" or \
                 post.get("api_label") in ("応答", "応答(曖昧)"):
             continue
-        if is_exempt_post(post) or \
-                str(post.get("target_message_id") or "") in internal_targets:
+        if is_exempt_post(post) or post.get("internal_log") or \
+                str(post.get("target_message_id", "")) in \
+                (internal_log_target_ids or ()):
             continue
         if post.get("resend"):
             continue
@@ -106,10 +97,10 @@ def post_component(post):
     return component if component in ("recent", "longterm", "post") \
         else "periodic"
 
-def random_posts_last_hour_by_component(ledger, now):
+def random_posts_last_hour_by_component(ledger, now, internal_log_target_ids=None):
     cutoff = now - CAP_WINDOW
     counts = {"recent": 0, "periodic": 0, "longterm": 0, "post": 0, "total": 0}
-    for post in counted_random_posts(ledger):
+    for post in counted_random_posts(ledger, internal_log_target_ids):
         try:
             ts = parse_ts(post["posted_at"])
         except (KeyError, ValueError):
@@ -121,9 +112,9 @@ def random_posts_last_hour_by_component(ledger, now):
         counts["total"] += 1
     return counts
 
-def last_counted_random_time(ledger):
+def last_counted_random_time(ledger, internal_log_target_ids=None):
     latest = None
-    for post in counted_random_posts(ledger):
+    for post in counted_random_posts(ledger, internal_log_target_ids):
         try:
             ts = parse_ts(post["posted_at"])
         except (KeyError, ValueError):
@@ -160,7 +151,7 @@ def cap_status_from_counts(counts, limits=None):
         "response_blocked": False,
     }
 
-def cap_status_b2(ledger, now, limits=None):
-    counts = random_posts_last_hour_by_component(ledger, now)
+def cap_status_b2(ledger, now, limits=None, internal_log_target_ids=None):
+    counts = random_posts_last_hour_by_component(ledger, now, internal_log_target_ids)
     return {"counts": counts,
             **cap_status_from_counts(counts, limits)}
