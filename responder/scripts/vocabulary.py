@@ -66,6 +66,90 @@ PHRASE_ALTERNATIVES = {
       "反応の言葉から入る"], "文末": ["〜だと思う", "〜な気がしてる", "〜かもしれない",
       "〜って見える", "〜に寄ってる"], "固定句": ["少し", "わりと", "静かに", "そっと", "やや"],
 }
+
+# 単語カテゴリ診断コンポーネント（ライブラリ診断モジュール配下）:
+# るる全発言をチャネル別ではなく単語ベース（断定・疑問等）で分類し、
+# 対応する語彙カテゴリの不足・偏りを検知する。
+# 単語カテゴリ補完コンポーネント（ライブラリデバッガーモジュール配下）は
+# review_packetの不足対象へLLM追加・るる発言採用候補を渡し、
+# apply_reviewが必須単語カテゴリを新規作成して補完する。
+WORD_CATEGORIES = {
+  "断定": (r"だよ。|だね。|だった。|した。|なった。|である|だと思う。", "語尾-断定回避"),
+  "疑問": (r"かな[？?]|かしら|どう思う|何だろう|なんで|どうして|\?", "疑問"),
+  "推量・ぼかし": (r"かも|気がする|感じがする|みたい|かもしれない|っぽい", "弱め・ぼかし"),
+  "感嘆": (r"わあ|すごい|やった|びっくり|うれしい|楽しい", "感嘆・驚き"),
+  "共感": (r"わかる|そうだよね|だよね|うんうん|寄り添", "共感・寄り添い"),
+  "挨拶": (r"おはよう|こんにちは|こんばんは|やっほ|おやすみ|ただいま", "挨拶"),
+  "接続": (r"だけど|でもね|それで|だから|ところで|あのね", "接続-転換"),
+  "締め": (r"またね|おやすみ|じゃあね|バイバイ|ゆっくりして", "締め・余韻"),
+  "天気": (r"晴れ|曇り|雨|雪|空模様|気温|湿度|降水|風が|暑い|寒い|涼しい|暖かい", "天気-空模様"),
+  "時報": (r"今は\d{1,2}:\d{2}|朝だよ|昼だよ|夜だよ|深夜だよ|夕方だよ", "時報-時間感覚"),
+}
+WORD_CATEGORY_MIN = 12
+# 全発言収集対象: 報告系（debug/error/management）は発言でなく報告のため除外
+OWN_TEXT_NEWS_DIRS = ("note", "fortune", "weather", "avatar", "event",
+  "event_schedule", "new", "official", "sale", "society", "status",
+  "tech", "trend", "update", "world", "report")
+def word_category_diagnosis(repo, texts=None):
+  """単語カテゴリ診断: 全発言の単語分類と語彙カテゴリ不足を返す。"""
+  rows = texts if texts is not None else collect_own_texts(repo)
+  lib = load_library(repo)
+  total = len(rows)
+  categories, shortages = {}, []
+  for name, (pattern, lib_cat) in WORD_CATEGORIES.items():
+    rx = re.compile(pattern)
+    hits = [r for r in rows if rx.search(r["text"])]
+    lib_count = len(lib.get(lib_cat) or [])
+    # るる発言採用候補: 短い文だけを候補化（長文・数値列は除外）
+    adopted = []
+    for row in reversed(hits):
+      for sent in re.split(r"[。！？!?\n]", row["text"]):
+        sent = sent.strip(" ・○●■□-")
+        if 3 <= len(sent) <= 30 and rx.search(sent) \
+            and not _PRIVATE_RE.search(sent) \
+            and not re.search(r"\d|%|℃|理由|ためです|■|●|○", sent) \
+            and sent not in (lib.get(lib_cat) or []) \
+            and sent not in adopted:
+          adopted.append(sent)
+        if len(adopted) >= 5:
+          break
+      if len(adopted) >= 5:
+        break
+    entry = {"texts": len(hits),
+        "rate": round(len(hits) / total, 4) if total else 0.0,
+        "library_category": lib_cat, "library_count": lib_count,
+        "adoption_candidates": adopted}
+    categories[name] = entry
+    if lib_count < WORD_CATEGORY_MIN:
+      shortages.append({"word_category": name,
+          "library_category": lib_cat, "library_count": lib_count,
+          "texts": len(hits), "adoption_candidates": adopted})
+  return {"total_texts": total,
+      "by_source": dict(_Counter(r["source"] for r in rows)),
+      "categories": categories, "shortages": shortages}
+
+def _word_diag_cached(repo):
+  signature = _audit_signature(repo)
+  cache = _audit_cache_path(repo).replace(
+      "ruru-phrase-audit-", "ruru-word-diag-")
+  try:
+    with open(cache, encoding="utf-8") as fh:
+      cached = json.load(fh)
+    if cached.get("signature") == [list(x) for x in signature]:
+      return cached["diagnosis"]
+  except (OSError, ValueError, KeyError, TypeError):
+    pass
+  diag = word_category_diagnosis(repo)
+  try:
+    tmp = cache + ".tmp-" + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+      json.dump({"signature": signature, "diagnosis": diag}, fh,
+          ensure_ascii=False)
+    os.replace(tmp, cache)
+  except OSError:
+    pass
+  return diag
+
 def _clean_own_text(text):
   text = str(text or "").strip()
   if not text or "対象:" in text[:40]:
@@ -93,13 +177,13 @@ def _stamp_utc(stamp):
     return (jst - timedelta(hours=9)).strftime("%Y%m%d%H%M%S")
   except ValueError:
     return digits
-def collect_own_texts(repo, snapshot_limit=12):
+def collect_own_texts(repo, snapshot_limit=None):
   items = {}
   def add(stamp, text, source):
     text = _clean_own_text(text)
     if not text:
       return
-    key = re.sub(r"\s+", "", text)
+    key = hashlib.md5(text.encode()).hexdigest()
     items.setdefault(key, {"at": _stamp_utc(stamp), "text": text, "source": source,
       "source_kind": "mechanical" if is_mechanical_text(text) else "llm"})
   posted = os.path.join(repo, "responder", "posted")
@@ -113,25 +197,29 @@ def collect_own_texts(repo, snapshot_limit=12):
       except (OSError, ValueError):
         continue
       add(data.get("created_at"), data.get("content"), "posted")
-  note = os.path.join(repo, "news", "note")
-  if os.path.isdir(note):
-    for name in sorted(os.listdir(note)):
+  for sub in OWN_TEXT_NEWS_DIRS:
+    folder = os.path.join(repo, "news", sub)
+    if not os.path.isdir(folder):
+      continue
+    for name in sorted(os.listdir(folder)):
       if not name.endswith(".md"):
         continue
       try:
-        with open(os.path.join(note, name), encoding="utf-8") as fh:
+        with open(os.path.join(folder, name), encoding="utf-8") as fh:
           lines = fh.read().splitlines()
       except OSError:
         continue
       body = [line for line in lines if line.strip()
           and not re.match(r"^\d{4}年", line)
-          and not line.startswith("#")]
-      add(name, "\n".join(body), "note")
+          and not line.startswith(("#", "タグ", "送信元", "タイトル", "日時"))]
+      add(name, "\n".join(body), "news-" + sub)
   inbox = os.path.join(repo, "responder", "inbox")
   if os.path.isdir(inbox):
     names = sorted(n for n in os.listdir(inbox)
            if n.startswith("snapshot-")
-           and n.endswith(".json"))[-snapshot_limit:]
+           and n.endswith(".json"))
+    if snapshot_limit:
+      names = names[-snapshot_limit:]
     for name in names:
       try:
         with open(os.path.join(inbox, name), encoding="utf-8") as fh:
@@ -140,7 +228,8 @@ def collect_own_texts(repo, snapshot_limit=12):
         continue
       bot = str(data.get("bot_application_id") or "")
       for msg in data.get("messages") or []:
-        if bot and str(msg.get("author_id")) == bot:
+        if (bot and str(msg.get("author_id")) == bot) or \
+            msg.get("webhook_id"):
           add(msg.get("timestamp"), msg.get("content"), "snapshot")
   return sorted(items.values(), key=lambda x: x["at"])
 def _suppress_phrases(exceeded, limit=8):
@@ -162,8 +251,14 @@ def _audit_signature(repo):
   # 全走査(約1.3秒)をpacket/enqueue毎に繰り返さない機械キャッシュ鍵。
   code = os.stat(__file__)
   parts = [("vocabulary.py", code.st_size, code.st_mtime_ns)]
-  for rel, suffix in (("responder/posted", ".json"),
-      ("news/note", ".md"), ("responder/inbox", ".json")):
+  try:
+    idx = os.stat(os.path.join(repo, LIB_INDEX_REL))
+    parts.append(("vocab-index", idx.st_size, idx.st_mtime_ns))
+  except OSError:
+    pass
+  for rel, suffix in [("responder/posted", ".json"),
+      ("responder/inbox", ".json")] + [
+      ("news/" + d, ".md") for d in OWN_TEXT_NEWS_DIRS]:
     folder = os.path.join(repo, rel)
     count = size = newest = 0
     try:
@@ -171,8 +266,6 @@ def _audit_signature(repo):
           if e.name.endswith(suffix)]
     except OSError:
       entries = []
-    if rel.endswith("inbox"):
-      entries = sorted(entries, key=lambda e: e.name)[-12:]
     for entry in entries:
       try:
         stat = entry.stat()
@@ -737,6 +830,10 @@ def audit(repo, now=None):
   if len(candidates) >= CANDIDATE_REVIEW_THRESHOLD:
     soft.append("新規候補 {}件".format(len(candidates)))
   phrase_bias = phrase_bias_audit(repo)
+  word_diag = _word_diag_cached(repo)
+  if word_diag["shortages"]:
+    soft.append("単語カテゴリ不足: " + ",".join(
+      x["library_category"] for x in word_diag["shortages"]))
   if phrase_bias["exceeded"]:
     soft.append("発言定型句偏り {}件".format(
       len(phrase_bias["exceeded"])))
@@ -808,6 +905,7 @@ def audit(repo, now=None):
     "last_review_at": last_review,
     "review_signature": signature,
     "phrase_bias": phrase_bias,
+    "word_categories": word_diag,
     "findings": phrase_bias["findings"],
   }
 def _crew_names(repo):
@@ -873,8 +971,12 @@ def apply_review(repo, proposals, now=None,
         accepted.append(proposal)
       continue
     if category not in work:
-      reject("カテゴリが存在しない")
-      continue
+      required = {v[1] for v in WORD_CATEGORIES.values()}
+      if action == "add" and category in required:
+        work[category] = []  # 単語カテゴリ補完: 不足カテゴリ新設
+      else:
+        reject("カテゴリが存在しない")
+        continue
     all_exprs = [e for exprs in work.values() for e in exprs]
     if action == "add":
       problem = _validate_expression(repo, expr, work, crew)
@@ -1024,6 +1126,10 @@ def review_packet(repo, now=None, audit_result=None):
       targets.append((cat, why))
   for cat in a["thin_categories"]:
     add(cat, "薄い")
+  for item in (a.get("word_categories") or {}).get("shortages") or []:
+    cat = item["library_category"]
+    if cat not in [x[0] for x in targets]:
+      targets.append((cat, "単語カテゴリ不足・補完"))
   if a["periodic_note_bias"]:
     add(PERIODIC_NOTE_CATEGORY, "偏り")
   if a["pin_reaction_bias"]:
@@ -1049,9 +1155,9 @@ def review_packet(repo, now=None, audit_result=None):
       add(cat, "増量")
   rows = []
   for cat, why in targets[:6]:
-    exprs = lib[cat]
+    exprs = lib.get(cat) or []
     sample = [exprs[i * len(exprs) // min(6, len(exprs))]
-         for i in range(min(6, len(exprs)))]
+         for i in range(min(6, len(exprs)))] if exprs else []
     recent = []
     for item in reversed(usage):
       if item.get("category") == cat and \
@@ -1088,6 +1194,11 @@ def review_packet(repo, now=None, audit_result=None):
                  "categories") if k in x}
         if isinstance(x, dict) else x
         for x in a["new_candidates"][:20]],
+      "word_category_shortages": [
+        {k: x[k] for k in ("word_category", "library_category",
+                 "library_count", "texts", "adoption_candidates")}
+        for x in (a.get("word_categories") or {}).get(
+          "shortages") or []],
       "duplicates": a["duplicates"][:8],
       "broken": a["broken"][:8],
       "contract": "wake時、候補は1件ごとadd/reject_candidate"
