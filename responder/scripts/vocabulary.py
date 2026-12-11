@@ -1179,6 +1179,8 @@ def review_packet(repo, now=None, audit_result=None):
       "recent_rate": x["recent_rate"]}
       for x in exceeded[:8]]
   packet = {"packet": "vocab_review", "wake_llm": wake,
+      "dispatch": {"library_diagnosis": "mechanical_worker",
+                   "library_debugger": "subagent"},
       "signature": signature,
       "reasons": a["review_reasons"][:8], "targets": rows,
       "bias": bias,
