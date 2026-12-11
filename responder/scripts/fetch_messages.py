@@ -678,6 +678,10 @@ def normalise(raw, bot_id, notes_ref=None, response_cfg=None,
 
 def stage_mention_scan(messages):
     for msg in messages:
+        # voice-log embedsはVC挨拶fallbackの唯一の入力。剥離すると
+        # voice_join_eventsが常に空になるため保持する。
+        if msg.get("channel_name") == "voice-log":
+            continue
         if msg.get("scope") == "mention_scan" and not any(
                 msg.get(k) for k in (
                     "mentions_bot", "reply_to_bot", "reply_to_note",
