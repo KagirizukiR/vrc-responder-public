@@ -484,11 +484,10 @@ def extract_unflagged(ctx, unflagged):
                 "dengon_ack" if is_dengon_candidate(msg)
                 else "action_request")
             out.append((idx, ts, msg)); continue
-        if not _participant_role_ok(
-                msg, config, ctx["required_role_id"]):
-            continue
-        if not (msg.get("content") or "").strip() \
-                and not has_image_attachment(msg):
+        # 取得側と単一正本。内部ログだけ最低優先度候補として残す。
+        if not components.random_candidate_message(
+                msg, ctx["bot_id"], (), config,
+                include_internal=True):
             continue
         if str(home_id) not in ctx["target_channels"]:
             continue
@@ -766,6 +765,8 @@ WORKER_CONTRACT = {
     "independent_packets": True,
     "per_target_recheck": ["cap", "consecutive", "claim"],
     "response_immediate": True,
+    # 終端記録なしでclaimだけ解放して閉じない。却下も台帳終端。
+    "terminal_record": "enqueue_bundle|stb.ledger_tag:reject",
 }
 
 def _wake_targets(queue, component, count, snapshot_by_id, config,
@@ -871,9 +872,23 @@ def decide(snapshot, ledger, config, now, rng, probability,
             max_age_hours=(float("inf")
                            if selection_mode == "longterm"
                            else None),timing=timing)
-    blocked_candidates = [
+    _all_blocked = [
         (ts, msg) for ts, msg in candidates
         if msg.get("consecutive_blocked")]
+    def _blocked_band(ts):
+        age = (now - ts).total_seconds() / 3600
+        return ("最直近" if age < 5 / 60 else "直近" if age < 3
+                else "定期" if age < 168 else "長期")
+    blocked_by_band = {label: sum(
+        _blocked_band(ts) == label for ts, _m in _all_blocked)
+        for label in ("最直近", "直近", "定期", "長期")}
+    _band_label = {"periodic": "定期", "longterm": "長期"}.get(
+        selection_mode)
+    blocked_candidates = [
+        (ts, msg) for ts, msg in _all_blocked
+        if _band_label is None or _blocked_band(ts) == _band_label
+        or (selection_mode == "recent"
+            and _blocked_band(ts) in ("最直近", "直近"))]
     random_candidates = [
         (ts, msg) for ts, msg in candidates
         if str(msg.get("id")) not in kinds
@@ -979,10 +994,14 @@ def decide(snapshot, ledger, config, now, rng, probability,
                     "exhausted") is True
                     for b in ("periodic", "longterm"))
                 else None),
+            "blocked_by_band": blocked_by_band,
             "blocked_candidates": [
                 {"target_id": str(m.get("id")),
                  "channel_id": str(m.get("channel_id") or ""),
-                 "timestamp": m.get("timestamp")}
+                 "timestamp": m.get("timestamp"),
+                 "api_label": _blocked_band(_ts),
+                 "age_hours": round(
+                     (now - _ts).total_seconds() / 3600, 3)}
                 # 直近滞留を先頭へ（古いblockedで埋もれさせない）
                 for _ts, m in sorted(blocked_candidates,
                     key=lambda p: (p[0], str(p[1].get("id"))),
