@@ -25,7 +25,10 @@ CONFIG_PATH = os.path.join(DATA, "config.json")
 DEFAULT_LEDGER = os.path.join(DATA, "state", "ledger.json")
 DEFAULT_ARCHIVE_DIR = os.path.join(DATA, "posted")
 DEFAULT_FAILED_DIR = os.path.join(DATA, "failed")
-PERMANENT_HTTP_CODES = (401, 403, 404)
+PERMANENT_HTTP_CODES = (403, 404)
+# 401は投稿未成立が確定する認証全体障害。その投稿の恒久失敗にせず
+# deferralしてoutboxに残し、認証復旧後に再送する。
+AUTH_HTTP_CODES = (401,)
 parse_ts = cap_accounting.parse_ts
 def load_json(path, default):
   try:
@@ -386,6 +389,9 @@ def _main_locked():
     nonlocal attempts_changed
     entry = attempts.get(target) or {}
     entry["deferrals"] = int(entry.get("deferrals", 0)) + 1
+    if reason == "consecutive":
+      entry["consecutive_deferrals"] = int(
+        entry.get("consecutive_deferrals", 0)) + 1
     entry.setdefault("first_deferred_at", now.isoformat())
     entry["last_deferred_at"] = now.isoformat()
     entry["last_reason"] = "deferred_" + reason
@@ -393,6 +399,10 @@ def _main_locked():
       900, 60 * (2 ** min(4, entry["deferrals"] - 1)))
     attempts[target] = entry
     attempts_changed = True
+  def auth_deferred(target):
+    # 認証障害で待機中のitemは期限・attempt上限で焼かない。
+    return (attempts.get(target) or {}).get(
+      "last_reason") == "deferred_auth"
   def drop_attempt(target):
     nonlocal attempts_changed
     if target in attempts:
@@ -453,7 +463,7 @@ def _main_locked():
       # 同一emojiの再PUTは冪等。既付与はreaction_emojisで除く。
       intents[key] = None; changed = True
     if intents.get(key) and not args.dry_run:
-      existing = ""
+      existing = ""; auth_blocked = False
       if kind != "reaction" and token:
         for cid in dict.fromkeys([channel_id, str(
             item.get("forward_to_channel_id") or "")]):
@@ -463,10 +473,21 @@ def _main_locked():
             existing = find_existing_post(
               token, cid, config.get("bot_application_id"),
               target, content)
+          except urllib.error.HTTPError as exc:
+            existing = ""
+            auth_blocked = exc.code in AUTH_HTTP_CODES
           except Exception:
             existing = ""
           if existing:
             break
+      if auth_blocked and not existing \
+          and not item.get("requeued_at"):
+        # 認証障害中は既存投稿確認不能。unknown退役せずintent保持で待つ。
+        record_deferral(attempt_key, "auth")
+        attempts_changed = True; failed = True
+        print(f"auth deferred {path}: intent check blocked",
+           file=sys.stderr)
+        continue
       if existing:
         ledger["posts"].append({"posted_at": now.isoformat(), "kind": kind, "dedupe_key": key, "channel_id": channel_id, "target_message_id": target, "bot_message_id": existing, "reason": item.get("reason", ""), "component": item.get("component", ""), "lane": recorded_lane(item.get("lane"),target,parse_ts(item["created_at"]).timestamp() if item.get("created_at") else now.timestamp()), "resend": False, "dry_run": False, "recovered_intent": True})
         if kind == "transfer":
@@ -509,7 +530,7 @@ def _main_locked():
           hours=max_pending_hours))
       r_over = int((attempts.get(attempt_key) or {})
             .get("attempts", 0)) >= max_attempts
-      if r_expired or r_over:
+      if (r_expired or r_over) and not auth_deferred(attempt_key):
         retire_file(
           ledger, failed_ids, attempts, path, item, now,
           f"expired: pending over {max_pending_hours}h "
@@ -540,6 +561,13 @@ def _main_locked():
                          lane=item.get("lane") or "primary")
         except urllib.error.HTTPError as exc:
           detail = http_error_detail(exc)
+          if exc.code in AUTH_HTTP_CODES:
+            record_deferral(attempt_key, "auth")
+            transient = True
+            failed = True
+            print(f"ERROR reacting {path} {emoji}: {detail}; "
+               f"auth deferred, kept in outbox", file=sys.stderr)
+            break
           if exc.code in PERMANENT_HTTP_CODES or exc.code == 400:
             ledger["reaction_failed_ids"].append(
               f"{target}:{emoji}"); perm_failed += 1
@@ -608,7 +636,7 @@ def _main_locked():
       created_at = None
     if created_at is not None and now - created_at > timedelta(
       hours=max_pending_hours
-    ):
+    ) and not auth_deferred(attempt_key):
       retire_file(ledger, failed_ids, attempts, path, item, now,
             f"expired: pending over {max_pending_hours}h "
             f"without posting")
@@ -621,7 +649,8 @@ def _main_locked():
          f"archived to {dest}", file=sys.stderr)
       continue
     if int((attempts.get(attempt_key) or {})
-       .get("attempts", 0)) >= max_attempts:
+       .get("attempts", 0)) >= max_attempts \
+        and not auth_deferred(attempt_key):
       retire_file(ledger, failed_ids, attempts, path, item, now,
             f"retry limit reached ({max_attempts} attempts)")
       changed = True
@@ -721,7 +750,7 @@ def _main_locked():
       if (limit > 0 and trailing >= limit
           and chan_cfg.get("kind") != "voice"):
         if int((attempts.get(attempt_key) or {})
-               .get("deferrals", 0)) >= 3:
+               .get("consecutive_deferrals", 0)) >= 3:
           # random返信を24h deferralし続けない。台帳失敗にはせず
           # supersededとして退避し、定期候補として再選出可能に保つ。
           os.makedirs(args.failed_dir, exist_ok=True)
@@ -868,6 +897,13 @@ def _main_locked():
       intents[key] = None; changed = True
       detail = (getattr(exc, "discord_detail", None)
            or http_error_detail(exc))
+      if exc.code in AUTH_HTTP_CODES:
+        record_deferral(attempt_key, "auth")
+        attempts_changed = True
+        failed = True
+        print(f"ERROR posting {path}: {detail}; "
+           f"auth deferred, kept in outbox", file=sys.stderr)
+        continue
       if exc.code in PERMANENT_HTTP_CODES:
         retire_file(ledger, failed_ids, attempts, path, item,
               now, detail)
