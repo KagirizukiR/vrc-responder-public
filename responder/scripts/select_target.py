@@ -504,9 +504,33 @@ def extract_unflagged(ctx, unflagged):
     return {"candidates": out, "kinds": kinds, "flagless": flagless,
             "return": components.return_component(len(out))}
 
+def _archive_terminal_ids():
+    # 台帳欠落でもfailed/posted archiveは終端証拠。選出側と
+    # wake側(cross_batch terminal_closed)の判定を一致させ、
+    # 終端対象の再選出でlaneが塞がるのを防ぐ。
+    repo = os.environ.get(
+        "RESPONDER_REPO",
+        os.path.expanduser("~/workspace/vrc-news-discord"))
+    out = set()
+    for d in ("failed", "posted"):
+        try:
+            names = os.listdir(os.path.join(repo, "responder", d))
+        except OSError:
+            continue
+        for name in names:
+            m = re.match(r"(?:reply|reaction|transfer)-(\d+)\.json$",
+                         name)
+            if m:
+                out.add(m.group(1))
+    return out
+
 def _ledger_excluded(snapshot, ledger, config, excluded_ids=None):
     excluded = components.ledger_excluded_ids(
         ledger, excluded_ids=excluded_ids)
+    for mid in _archive_terminal_ids():
+        if not (third_structure and
+                third_structure.re_replyable(ledger, mid)):
+            excluded.add(mid)
     # ロール対応前の非人間却下は、ロール照合で候補へ戻す。
     rejected = {str(x) for x in
                 (ledger or {}).get("rejected_message_ids") or []}
