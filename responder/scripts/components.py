@@ -552,6 +552,37 @@ def seeded_random(seed=None):
 # 残存として返し、選出可能分が枯渇したら高速回帰を即発火する
 # （blocked残存は投稿fallbackを抑止するが回帰は止めない）。
 DBS_LANES = 3
+# worker pool単一正本（2026-12-11最直近3増設）: 経路→同時レーン数。
+# ランダム選出レーン1/2/3のapi_labelでDBS振分先が決まる。
+WORKER_POOLS = {"most_recent_primary": 3, "most_recent_fallback": 3,
+                "primary": 3, "fallback": 3,
+                "response": 3, "periodic": 1, "longterm": 1}
+def pool_for_packet(x):
+  """wake/packet→worker pool。最直近は最直近プライマリ/
+  フォールバックDBSへ、直近はプライマリ/フォールバックへ。
+  定期/長期/応答は各専用。対象がある時だけwake（queue空は無言）。"""
+  x = _dict(x)
+  labels = [x.get("api_label")] + [
+      _dict(t).get("api_label") for t in x.get("targets") or []] + [
+      _dict(t).get("api_label") for t in x.get("packets") or []]
+  if "最直近" in labels:
+    return ("most_recent_fallback" if x.get("lane") == "fallback"
+            else "most_recent_primary")
+  comp = x.get("component")
+  if comp in ("periodic", "longterm", "response"):
+    return comp
+  return "fallback" if x.get("lane") == "fallback" else "primary"
+def shard_for_packet(x, pool=None):
+  """pool内shard(1..3)。ランダム選出dbs_laneをそのまま使う。"""
+  x = _dict(x)
+  for src in [x] + [_dict(t) for t in x.get("targets") or []] + \
+      [_dict(t) for t in x.get("packets") or []]:
+    lane = src.get("dbs_lane")
+    if str(lane) in ("1", "2", "3"):
+      return int(lane)
+  import hashlib
+  tid = str(x.get("target_id") or "")
+  return int(hashlib.sha256(tid.encode()).hexdigest(), 16) % 3 + 1
 _RANDOM_BAND_EDGES_HOURS = (5/60, 3, 6, 12, 24, 72, 168, 720,
   2160, 4320, 8760, 26280, 43800, 87600)
 def random_band_label(age_hours):
