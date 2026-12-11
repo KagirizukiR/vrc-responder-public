@@ -276,6 +276,19 @@ def find_existing_post(token, channel_id, bot_id, target, content):
         body == content or body.startswith(content + "\n"))):
       return str(msg.get("id") or "")
   return ""
+def is_consecutive_exempt(item):
+  # メンション応答・伝言・VC挨拶・ピン留め感謝・リマインドは維持。
+  # 内部ログ対象はexemptにせず連続数へ数える。
+  if item.get("reason") in ("mention","dengon_ack"):
+    return True
+  if item.get("exempt_kind") in cap_accounting.EXEMPT_KINDS:
+    return True
+  if item.get("internal_log"):
+    return False
+  return cap_accounting.is_exempt_post(item)
+def consecutive_blocked(item, trailing, limit):
+  return bool(limit and limit > 0 and trailing >= limit
+              and not is_consecutive_exempt(item))
 def item_kind(item):
   kind = item.get("kind")
   return kind if kind in ("reply", "transfer", "reaction") \
@@ -747,45 +760,6 @@ def _main_locked():
           if url not in content:
             content = f"{content}\n分身の返信: {url}"
           break
-    dest_channel_id = str(
-      item.get("forward_to_channel_id") or channel_id)
-    if (kind == "reply" and not exempt and not is_resend
-        and item.get("reason") not in ("mention",
-                       "dengon_ack")
-        and not args.dry_run and token):
-      try:
-        trailing = trailing_bot_posts(
-          token, dest_channel_id,
-          str(config.get("bot_application_id") or ""),
-          ignore_message_ids=cap_accounting
-          .consecutive_exempt_bot_message_ids(ledger))
-      except Exception as exc:  # noqa: BLE001
-        print(f"WARNING: consecutive recheck failed: {exc}",
-           file=sys.stderr)
-        trailing = 0
-      limit = int(limits_cfg.get(
-        "max_consecutive_text_replies", 2) or 0)
-      chan_cfg = next((c for c in config.get("channels", [])
-              if str(c.get("id")) == dest_channel_id),
-              {})
-      if (limit > 0 and trailing >= limit
-          and chan_cfg.get("kind") != "voice"):
-        if int((attempts.get(attempt_key) or {})
-               .get("consecutive_deferrals", 0)) >= 3:
-          # random返信を24h deferralし続けない。台帳失敗にはせず
-          # supersededとして退避し、定期候補として再選出可能に保つ。
-          os.makedirs(args.failed_dir, exist_ok=True)
-          os.replace(path, os.path.join(args.failed_dir,
-            os.path.basename(path)))
-          drop_attempt(attempt_key)
-          print(f"retired {path}: consecutive limit superseded "
-             f"({trailing} trailing bot posts)")
-          continue
-        record_deferral(attempt_key, "consecutive")
-        print(f"skip {path}: consecutive limit recheck "
-           f"({trailing} trailing bot posts); "
-           f"will retry on a later sweep")
-        continue
     if kind=="reply" and token and not args.dry_run and not revival:
       try:existing=find_existing_post(token,str(item.get("forward_to_channel_id") or channel_id),config.get("bot_application_id"),target,content)
       except Exception:existing=""
@@ -843,6 +817,45 @@ def _main_locked():
         forward_to="" if item.get("suppress_forward_fallback") else (_fw or "")
       except Exception:
         pass
+    # 送信直前再確認（単一自動経路）: 並列レーンが選出時に
+    # 互いを見ていなくても、post_reply全体のledger lock内で
+    # 確認と送信が直列化されるため上限を超えない。転送先確定後
+    # の実宛先で数え、再確認失敗時はfail-openせずdeferする。
+    if (kind in ("reply","transfer") and not is_resend
+        and not args.dry_run and token):
+      dest_channel_id = str(forward_to or channel_id)
+      limit = int(limits_cfg.get(
+        "max_consecutive_text_replies", 2) or 0)
+      chan_cfg = next((c for c in config.get("channels", [])
+              if str(c.get("id")) == dest_channel_id), {})
+      if limit > 0 and chan_cfg.get("kind") != "voice" \
+          and not is_consecutive_exempt(item):
+        try:
+          trailing = trailing_bot_posts(
+            token, dest_channel_id,
+            str(config.get("bot_application_id") or ""),
+            ignore_message_ids=cap_accounting
+            .consecutive_exempt_bot_message_ids(ledger))
+        except Exception as exc:  # noqa: BLE001
+          record_deferral(attempt_key, "consecutive")
+          print(f"skip {path}: consecutive recheck failed "
+             f"({exc}); deferred, not posted", file=sys.stderr)
+          continue
+        if consecutive_blocked(item, trailing, limit):
+          if int((attempts.get(attempt_key) or {})
+                 .get("consecutive_deferrals", 0)) >= 3:
+            os.makedirs(args.failed_dir, exist_ok=True)
+            os.replace(path, os.path.join(args.failed_dir,
+              os.path.basename(path)))
+            drop_attempt(attempt_key)
+            print(f"retired {path}: consecutive limit superseded "
+               f"({trailing} trailing bot posts)")
+            continue
+          record_deferral(attempt_key, "consecutive")
+          print(f"skip {path}: consecutive limit recheck "
+             f"({trailing} trailing bot posts); "
+             f"will retry on a later sweep")
+          continue
     if not args.dry_run:
       intents[key] = {"at": now.isoformat(), "target": target,
           "channel_id": forward_to or channel_id}
