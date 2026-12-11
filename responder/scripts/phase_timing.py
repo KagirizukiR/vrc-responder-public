@@ -231,10 +231,20 @@ def entry(module,process,sink=None,repo=None):
    data=a[0] if a and isinstance(a[0],dict) else kw
    t=Trace(module=module,process=process,
     trace_id=data.get("trace_id"),target_id=data.get("target_id"))
+   # 出入記録: 値でなくキー名と件数だけ（実値・個人情報を残さない）。
+   io={"in":sorted(str(k) for k in data)[:40]}
    try:
     with t.span(process,module,aggregate=True):result=fn(*a,**kw)
    except BaseException as e:
+    io["error"]=type(e).__name__
+    if t.records:t.records[-1]["io"]=io
     e.timing=t.error_payload(e);t.persist(sink,repo);raise
+   if isinstance(result,dict):
+    io["out"]={str(k):(len(v) if isinstance(v,(list,dict,str))
+     else type(v).__name__) for k,v in list(result.items())[:40]}
+   elif isinstance(result,(list,tuple)):io["out"]={"count":len(result)}
+   else:io["out"]={"type":type(result).__name__}
+   if t.records:t.records[-1]["io"]=io
    t.persist(sink,repo,ok=_ok_of(result));return result
   return wrap
  return deco
