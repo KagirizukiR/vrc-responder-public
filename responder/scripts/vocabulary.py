@@ -103,7 +103,8 @@ def collect_own_texts(repo, snapshot_limit=12):
       if not name.endswith(".md"):
         continue
       try:
-        lines = open(os.path.join(note, name), encoding="utf-8").read().splitlines()
+        with open(os.path.join(note, name), encoding="utf-8") as fh:
+          lines = fh.read().splitlines()
       except OSError:
         continue
       body = [line for line in lines if line.strip()

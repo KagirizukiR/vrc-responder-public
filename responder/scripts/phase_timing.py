@@ -144,8 +144,9 @@ class Trace:
   t0=time.monotonic()
   try:yield self
   except BaseException as e:
-   self.add(name,elapsed_ms(t0),module,ok=False,
-    error="%s: %s"%(type(e).__name__,e));raise
+   ok=isinstance(e,SystemExit) and e.code in (None,0)
+   self.add(name,elapsed_ms(t0),module,ok=ok,
+    error=None if ok else "%s: %s"%(type(e).__name__,e));raise
   else:
    ms=elapsed_ms(t0)
    if aggregate:self._rec(_name(name),ms,module,aggregate=True)
