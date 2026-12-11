@@ -45,7 +45,9 @@ def effective_priority(entry,now_epoch=None):
  wait=max(0.0,_epoch(now_epoch)-_queued_epoch(entry))
  return max(0,base-int(wait//AGING_S)) if wait else base
 def wake_sort_key(entry,now_epoch=None):
- return (effective_priority(entry,now_epoch),_queued_epoch(entry))
+ # primary wake優先: fallbackより先に配送し、着手機会を保証する。
+ lane_rank=1 if entry.get("lane")=="fallback" or entry.get("jurisdiction")=="fallback" else 0
+ return (lane_rank,effective_priority(entry,now_epoch),_queued_epoch(entry))
 def new_wake_entry(target_id,wake_id=None,trace_id=None,component=None,
   priority=None,now_epoch=None,lane="primary"):
  t=_epoch(now_epoch)
@@ -73,7 +75,11 @@ def transition(entry,to,reason=None,now_epoch=None):
   # 配送証明は着手ではない。未着手は120秒で再駆動する。
   entry["deadline_epoch"]=t+120
  elif to in _DEADLINE:entry["deadline_epoch"]=t+_DEADLINE[to]
- if to in ("started","progress"):entry["heartbeat_epoch"]=t
+ if to in ("started","progress"):
+  entry["heartbeat_epoch"]=t
+  if not entry.get("start_latency_ms"):
+   entry["started_epoch"]=entry.get("started_epoch") or t
+   entry["start_latency_ms"]=age_ms(_queued_epoch(entry) or None,entry["started_epoch"])
  if reason:entry["last_reason"]=str(reason)[:80]
  if to=="closed":
   entry["close_reason"]=reason if reason in CLOSE_REASONS else "closed_evidence"
