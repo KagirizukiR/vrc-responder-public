@@ -262,11 +262,7 @@ def trailing_bot_posts(token, channel_id, bot_id, limit=20,
       datetime.now(timezone.utc) - latest_bot_at >= timedelta(hours=24):
     return 0
   return trailing
-def find_existing_post(token, channel_id, bot_id, target, content):
-  url = f"{API_BASE}/channels/{channel_id}/messages?limit=100"
-  req = urllib.request.Request(url, headers=H(token))
-  with urllib.request.urlopen(req, timeout=30) as resp:
-    messages = json.loads(resp.read().decode("utf-8"))
+def _existing_in(messages, bot_id, target, content):
   for msg in messages:
     if str((msg.get("author") or {}).get("id") or "") != str(bot_id):
       continue
@@ -276,6 +272,43 @@ def find_existing_post(token, channel_id, bot_id, target, content):
         body == content or body.startswith(content + "\n"))):
       return str(msg.get("id") or "")
   return ""
+def find_existing_post(token, channel_id, bot_id, target, content):
+  url = f"{API_BASE}/channels/{channel_id}/messages?limit=100"
+  req = urllib.request.Request(url, headers=H(token))
+  with urllib.request.urlopen(req, timeout=30) as resp:
+    messages = json.loads(resp.read().decode("utf-8"))
+  return _existing_in(messages, bot_id, target, content)
+def find_existing_post_checked(token, channel_id, bot_id, target,
+                               content, since=None):
+  """既存投稿と、照合範囲が送信前時刻まで届いたかを返す。
+
+  intent残存時は「見つからない」だけでは未投稿と断定できない。
+  送信前時刻以前のメッセージまで遡れた場合だけcomplete=True。
+  """
+  before = None
+  for _page in range(5):
+    url = f"{API_BASE}/channels/{channel_id}/messages?limit=100"
+    if before:
+      url += f"&before={before}"
+    req = urllib.request.Request(url, headers=H(token))
+    with urllib.request.urlopen(req, timeout=30) as resp:
+      messages = json.loads(resp.read().decode("utf-8"))
+    existing = _existing_in(messages, bot_id, target, content)
+    if existing:
+      return existing, True
+    if len(messages) < 100:
+      return "", True
+    oldest = messages[-1]
+    if since is not None:
+      try:
+        if parse_ts(str(oldest.get("timestamp"))) <= since:
+          return "", True
+      except Exception:
+        return "", False
+    before = str(oldest.get("id") or "")
+    if not before:
+      return "", False
+  return "", False
 def is_consecutive_exempt(item):
   # メンション応答・伝言・VC挨拶・ピン留め感謝・リマインドは維持。
   # 内部ログ対象はexemptにせず連続数へ数える。
@@ -483,20 +516,27 @@ def _main_locked():
       intents[key] = None; changed = True
     if intents.get(key) and not args.dry_run:
       existing = ""; auth_blocked = False
+      checked_complete = bool(token)
+      try:
+        intent_since = parse_ts(str(
+          (intents.get(key) or {}).get("at")))
+      except Exception:
+        intent_since = None
       if kind != "reaction" and token:
         for cid in dict.fromkeys([channel_id, str(
             item.get("forward_to_channel_id") or "")]):
           if not cid:
             continue
           try:
-            existing = find_existing_post(
+            existing, complete = find_existing_post_checked(
               token, cid, config.get("bot_application_id"),
-              target, content)
+              target, content, since=intent_since)
+            checked_complete = checked_complete and complete
           except urllib.error.HTTPError as exc:
-            existing = ""
+            existing = ""; checked_complete = False
             auth_blocked = exc.code in AUTH_HTTP_CODES
           except Exception:
-            existing = ""
+            existing = ""; checked_complete = False
           if existing:
             break
       if auth_blocked and not existing \
@@ -517,15 +557,18 @@ def _main_locked():
           replied.add(target)
         intents[key] = None; posted_keys.add(key); consume_revival()
         changed = True; archive_file(args.archive_dir); continue
-      if item.get("requeued_at"):
-        # 明示再queue（egress遮断等、未送信が確定した失敗）は
-        # 既存投稿なし確認後にintentを消して再送する。
+      if item.get("requeued_at") or checked_complete:
+        # 既存投稿が無いことを送信前時刻まで照合できた場合は
+        # 未投稿が確定する。intentを消してこのまま再送する。
+        # post_reply全体lock内なので並行送信中ではない。
         intents[key] = None; changed = True
       else:
-        retire_file(ledger, failed_ids, attempts, path, item, now,
-            "posting outcome unknown; not resending")
-        intents[key] = None; changed = True
-        attempts_changed = True; archive_file(args.failed_dir)
+        # 照合範囲が届かない/照合失敗時は失敗にせず保留し、
+        # 次回sweepで再照合する（結果不明のまま焼かない）。
+        record_deferral(attempt_key, "unknown")
+        attempts_changed = True; failed = True
+        print(f"unknown deferred {path}: existing-post check "
+           f"incomplete", file=sys.stderr)
         continue
     if kind == "reaction":
       emojis = reaction_emojis(item, ledger)
