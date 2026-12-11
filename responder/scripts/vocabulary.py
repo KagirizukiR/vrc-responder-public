@@ -209,13 +209,18 @@ def phrase_bias_audit(repo, texts=None):
     recent_rate = (recent_count / len(recent)
            if recent else 0.0)
     exceeded = recent_count >= 3 and recent_rate >= threshold
+    # 次の1件で閾値を超える段階で予防suppressし、到達後是正の往復を止める。
+    prevent = (recent_count + 1 >= 3 and recent
+               and (recent_count + 1) / len(recent) >= threshold)
     patterns.append({
       "kind": kind, "phrase": phrase, "count": count,
       "rate": round(rate, 4),
       "recent_count": recent_count,
       "recent_rate": round(recent_rate, 4),
-      "threshold": threshold, "exceeded": exceeded})
+      "threshold": threshold, "exceeded": exceeded,
+      "prevent": prevent})
   exceeded = [p for p in patterns if p["exceeded"]]
+  guarded = [p for p in patterns if p["exceeded"] or p["prevent"]]
   recent_phrases = []
   for row in reversed(rows[-20:]):
     for pattern in patterns:
@@ -224,7 +229,7 @@ def phrase_bias_audit(repo, texts=None):
           phrase not in recent_phrases:
         recent_phrases.append(phrase)
   alternatives = []
-  for pattern in exceeded:
+  for pattern in guarded:
     for alt in PHRASE_ALTERNATIVES.get(pattern["kind"], []):
       if alt not in alternatives:
         alternatives.append(alt)
@@ -239,7 +244,7 @@ def phrase_bias_audit(repo, texts=None):
         "recent_window": len(recent),
         "exceeded": exceeded,
         "recent_phrases": recent_phrases[:12],
-        "suppress": _suppress_phrases(exceeded),
+        "suppress": _suppress_phrases(guarded),
         "alternatives": alternatives[:8],
         "route": "自走ライブラリ診断→エラー→"
             "自走ライブラリデバッガー／直接転送 "
@@ -264,7 +269,7 @@ def phrase_bias_audit(repo, texts=None):
     "patterns": patterns,
     "exceeded": exceeded,
     "recent_phrases": recent_phrases[:12],
-    "suppress": _suppress_phrases(exceeded),
+    "suppress": _suppress_phrases(guarded),
     "alternatives": alternatives[:8],
     "findings": findings,
   }
@@ -276,8 +281,9 @@ def suppressed_hits(repo, text):
   """閾値超過定型句・過剰使用表現を候補文が使っていたら機械検出。"""
   if not text or is_mechanical_text(text):
     return []
-  hits = [p["phrase"] for p in phrase_bias_audit(repo)["exceeded"]
-      if _phrase_hit(p["kind"], p["phrase"], text)]
+  hits = [p["phrase"] for p in phrase_bias_audit(repo)["patterns"]
+      if (p["exceeded"] or p.get("prevent"))
+      and _phrase_hit(p["kind"], p["phrase"], text)]
   return hits + [e for e in _overused(repo, 10)
       if e.lstrip("~〜") in text and e not in hits]
 def style_guard(repo):
