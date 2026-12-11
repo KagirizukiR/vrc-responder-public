@@ -25,7 +25,7 @@ TARGET_KEYS = ("id", "channel_id", "channel_name", "author_id",
        # 日記！転送先channel
        "forward_to_channel_id", "component", "api_label",
        "flagless_classification", "llm_review_required",
-       "internal_log", "parent_id")
+       "internal_log", "parent_id", "dbs_lane")
 
 def _selection_proc(snapshot, ledger, config, mode):
   return subprocess.run(
@@ -85,8 +85,8 @@ def decision_record(snapshot, result, fallback_allowed=True,
           dengon_due=None):
   targets = result.get("targets") or (
     [result["target"]] if result.get("target") else [])
-  # 1 wake=1対象。同時処理は予備shard並列で担保
-  targets = targets[:1]
+  # DBSレーン数分（既定3）を保持。レーン間並列・同一レーン連鎖。
+  targets = targets[:3]
   brief_targets = [
     {k: t.get(k) for k in TARGET_KEYS} for t in targets]
   fallback = bool(result.get("fallback_post")) and fallback_allowed
@@ -112,6 +112,9 @@ def decision_record(snapshot, result, fallback_allowed=True,
     "remaining_digests": bool(result.get("remaining_digests")),
     "fallback_post": fallback,
     "blocked_candidates": result.get("blocked_candidates") or [],
+    "candidate_stock": result.get("candidate_stock") or [],
+    "acquisition_regression": result.get(
+      "acquisition_regression"),
     # 伝言期限（recentのみ、hook wake条件）
     "dengon_broadcast_due": dengon_due or [],
     "phase_ms": result.get("phase_ms"),

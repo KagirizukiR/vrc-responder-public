@@ -756,33 +756,71 @@ def diversify_queue(queue, ledger, snapshot_by_id):
 
     return sorted(queue, key=key)
 
-WAKE_TARGET_MAX = 1  # 1 wake=1対象。同時処理はshard並列
+# DBSレーンは経路ごとに3（直近プライマリ3/フォールバック3/応答3）。
+# 同一レーン内は1つずつ連鎖、レーン間は並列。同一対象の二重選出は
+# claim/exactly-onceで防ぎ、レーンを単一ロックで塞がない。
+WAKE_TARGET_MAX = components.DBS_LANES
 WORKER_CONTRACT = {
     "max_targets": WAKE_TARGET_MAX,
+    "dbs_lanes": WAKE_TARGET_MAX,
     "independent_packets": True,
     "per_target_recheck": ["cap", "consecutive", "claim"],
     "response_immediate": True,
 }
 
-def _wake_targets(queue, component, count, snapshot_by_id, config):
-    # 同一宛先は連続制限で同時投稿できない。1件に絞り他宛先を繰上げ、
-    # 生成wake/tokenの無駄と長期飢餓を機械的に避ける。
-    targets, contexts, dests = [], [], set()
+def _wake_targets(queue, component, count, snapshot_by_id, config,
+                  api_label=None, now=None):
+    # レーン数分を同時選出。同一宛先は連続制限で同時投稿できない
+    # ため宛先重複分は残ダイジェストへ回し、他宛先を繰り上げる。
+    targets, contexts, dests, skipped = [], [], set(), []
     limit = max(0, min(WAKE_TARGET_MAX, count))
-    for _ts, msg in queue:
+    for item in queue:
+        msg = item[1] if isinstance(item, tuple) else item
         if len(targets) >= limit:
-            break
+            skipped.append(msg)
+            continue
         target, ctx = with_context(snapshot_by_id, msg)
         annotate_forward_target(target, config, component=component)
         dest = str(target.get("forward_to_channel_id")
                    or target.get("channel_id") or "")
         if dest in dests:
+            skipped.append(msg)
             continue
         dests.add(dest)
         target["component"] = component
+        target["api_label"] = api_label or components.random_band_label(
+            components._digest_age_hours(msg, now)) or (
+            third_structure.LABEL_BY_COMPONENT.get(component)
+            if third_structure else None)
+        target["dbs_lane"] = len(targets) + 1
+        if components.has_lowest_priority_tag(msg):
+            target["internal_log"] = True
+            target["tags"] = components.digest_tags(msg)
         targets.append(target)
         contexts.append(ctx)
-    return targets, contexts
+    return targets, contexts, skipped
+
+def _band_order(rng, candidates, component, now):
+    """定期/長期: 最新帯優先・帯内ランダムの全量順序と先頭帯edge。
+    旧帯巡回・古い順は2026-12-11是正で最新順へ置換。残りは
+    ストック連鎖で全て選出できる。"""
+    if component == "periodic":
+        msgs = [m for _ts, m in candidates
+                if 3 <= (components._digest_age_hours(m, now)
+                         or -1) < 168]
+        edges = [3, 6, 12, 24, 72, 168]
+    else:
+        msgs = [m for _ts, m in candidates
+                if (components._digest_age_hours(m, now)
+                    or -1) >= 168]
+        edges = [168, 720, 2160, 4320, 8760, 26280, 43800, 87600]
+    if not msgs:
+        return [], None
+    order, _blocked = components.random_digest_order(rng, msgs, now)
+    age = components._digest_age_hours(order[0], now)
+    edge = next((e for e in edges if age is not None and age < e),
+                edges[-1])
+    return order, edge
 
 def _timed_digest(by_id,targets,timing):
     if not third_structure or not targets:return None
@@ -791,7 +829,7 @@ def _timed_digest(by_id,targets,timing):
     return d
 def decide(snapshot, ledger, config, now, rng, probability,
            excluded_ids=None, selection_mode="all",timing=None,
-           preferred_target_id=None):
+           preferred_target_id=None, lanes=WAKE_TARGET_MAX):
     limits = dict(DEFAULT_LIMITS)
     limits.update(config.get("limits", {}))
     if probability is not None:
@@ -805,7 +843,12 @@ def decide(snapshot, ledger, config, now, rng, probability,
             limits.get("recent_max_simultaneous_replies", 1))
     except (TypeError, ValueError):
         max_simultaneous = 1
-    max_simultaneous = WAKE_TARGET_MAX
+    try:
+        lanes = max(0, min(WAKE_TARGET_MAX, int(lanes)))
+    except (TypeError, ValueError):
+        lanes = WAKE_TARGET_MAX
+    max_simultaneous = lanes
+    stock_order = []  # 残ダイジェスト（最新帯順・帯内ランダム順）
 
     _internal_ids={str(m.get("id")) for m in snapshot.get("messages",[])
         if components.is_internal_log_message(m,_ml_crew_role_id(config))}
@@ -838,10 +881,9 @@ def decide(snapshot, ledger, config, now, rng, probability,
     ]
     if selection_mode in ("periodic", "longterm"):
         pool = []
-    elif third_structure:
-        pool, _stage = third_structure.time_pool(
-            random_candidates, "直近", now)
     else:
+        # 最直近(<1h)+直近(1-3h)全量。帯分けはランダム
+        # コンポーネント側で最新帯優先・帯内ランダムに配る。
         pool = components.recent_pool(
             random_candidates, recent_window, now)
     recent_stats = {
@@ -864,6 +906,18 @@ def decide(snapshot, ledger, config, now, rng, probability,
             targets = [target] if target else []
         if contexts is None:
             contexts = [context] if context else []
+        for i, t in enumerate(targets):
+            t.setdefault("dbs_lane", i + 1)
+            if api_label_value and not t.get("api_label"):
+                t["api_label"] = api_label_value
+        _label = api_label_value or (
+            third_structure.LABEL_BY_COMPONENT.get(component)
+            if third_structure and component else None)
+        _regression = (
+            components.fast_regression(len(blocked_candidates), _label)
+            if decision == "none" and (
+                reason.startswith("no_")
+                or reason == "consecutive_blocked") else None)
         return {
             "decision": decision,
             "reason": reason,
@@ -888,20 +942,28 @@ def decide(snapshot, ledger, config, now, rng, probability,
                 else third_structure.LABEL_BY_COMPONENT.get(component)
                 if third_structure and component else None),
             "digest": _timed_digest(snapshot_by_id,targets,timing),
-            "remaining_digests": bool(
-                len(random_candidates) > len(targets)),
-            # 候補ストック: 生成中に次候補を先行ダイジェスト化し、
-            # 再送要求で再取得・再抽出なしに即選出できる形。
+            "digests": [
+                _timed_digest(snapshot_by_id, [t], None)
+                for t in targets],
+            "dbs_lanes": lanes,
+            "remaining_digests": bool(stock_order),
+            # 候補ストック: 残ダイジェストを最新帯順のまま保持し、
+            # レーンが空くたび再取得・再抽出なしに次を1つ選出する。
+            # blockedは入れない（snapshot側で残存可視化・解除で復帰）。
             "candidate_stock": [
                 {"target_id": str(m.get("id")),
                  "channel_id": str(m.get("channel_id") or ""),
                  "timestamp": m.get("timestamp"),
+                 "api_label": components.random_band_label(
+                     components._digest_age_hours(m, now)),
+                 "tags": components.digest_tags(m),
                  "digest": _timed_digest(snapshot_by_id, [m], None)}
-                for m in sorted(pool, key=lambda m: (
-                    str(m.get("timestamp") or ""), str(m.get("id"))))
+                for m in stock_order
                 if str(m.get("id")) not in
                 {str(t.get("id")) for t in targets}][:20]
-            if component == "recent" else [],
+            if component in ("recent", "periodic", "longterm")
+            else [],
+            "acquisition_regression": _regression,
             "blocked_candidates": [
                 {"target_id": str(m.get("id")),
                  "channel_id": str(m.get("channel_id") or ""),
@@ -912,10 +974,19 @@ def decide(snapshot, ledger, config, now, rng, probability,
                     reverse=True)][:20],
             "worker_contract": (WORKER_CONTRACT
                                 if decision == "reply" else None),
+            # 投稿fallbackはbeforeを尽くした証拠(exhausted)がある
+            # 時だけ。snapshotに取得証拠があればここでも機械判定し、
+            # blocked残存時はreason変換で既に不可。証拠が無い
+            # 経路は下流(gateway/recent_decision)のexhausted照合必須。
             "fallback_post": decision == "none" and reason in (
                 "no_candidates", "no_recent_candidates",
                 "no_periodic_candidates",
-                "no_longterm_candidates"),
+                "no_longterm_candidates") and not (
+                isinstance(snapshot.get("acquisition"), dict)
+                and not all(
+                    (snapshot["acquisition"].get(b) or {}).get(
+                        "exhausted") is True
+                    for b in ("periodic", "longterm"))),
             # phase_s転送: decision→decision.json→hook wake payload。
             **({"phase_ms": timing.summary()["phase_ms"],
                 "phase_s": timing.summary()["phase_s"]}
@@ -927,92 +998,96 @@ def decide(snapshot, ledger, config, now, rng, probability,
         return result("none", "no_candidates")
 
     if selection_mode not in ("periodic", "longterm"):
+        # 応答はランダム選出せずそのまま通過し、応答3レーンへ
+        # 1つずつ配る（伝言/任意行動を先頭に既存順を維持）。
+        _resp_key = lambda p: (
+            str(p[1].get("id")) != str(preferred_target_id or ""),
+            p[0], str(p[1].get("id")))
         dengons = sorted(
             ((ts, msg) for ts, msg in candidates
              if kinds.get(str(msg.get("id"))) in (
-                 "dengon_ack", "action_request")),
-            key=lambda p: (str(p[1].get("id")) != str(preferred_target_id or ""), p[0], str(p[1].get("id"))))
-        if dengons:
-            ts, chosen = dengons[0]
-            target, ctx = with_context(snapshot_by_id, chosen)
-            annotate_forward_target(target, config, component="response")
-            target["component"] = "response"
-            target["dengon_ack"] = (
-                kinds[str(chosen.get("id"))] == "dengon_ack")
-            target["dengon_flags"] = dengon_flags(chosen)
-            target["voluntary_action"] = voluntary_action.route(
-                chosen.get("content"), target["dengon_flags"],
-                context=_action_context(chosen))
+                 "dengon_ack", "action_request")), key=_resp_key)
+        mentions = sorted(
+            ((ts, msg) for ts, msg in candidates
+             if kinds.get(str(msg.get("id"))) not in (
+                 "dengon_ack", "action_request")
+             and str(msg.get("id")) in kinds), key=_resp_key)
+        queue = dengons + mentions
+        if queue:
+            targets, contexts = [], []
+            for ts, chosen in queue[:lanes]:
+                kind = kinds[str(chosen.get("id"))]
+                target, ctx = with_context(snapshot_by_id, chosen)
+                annotate_forward_target(
+                    target, config, kind, "response")
+                target["component"] = "response"
+                target["dbs_lane"] = len(targets) + 1
+                if kind in ("dengon_ack", "action_request"):
+                    target["api_label"] = "応答"
+                    target["dengon_ack"] = kind == "dengon_ack"
+                else:
+                    _prev = max(
+                        (m for m in snapshot_by_id.values()
+                         if str(m.get("channel_id") or "")
+                         == str(chosen.get("channel_id") or "")
+                         and str(m.get("timestamp") or "")
+                         < str(chosen.get("timestamp") or "")),
+                        key=lambda m: str(m.get("timestamp") or ""),
+                        default=None)
+                    detect = components.flagless_response_detect(
+                        chosen, bot_id, _ml_crew_role_id(config),
+                        previous_message=_prev)
+                    target["api_label"] = (
+                        detect.get("api_label") or "応答")
+                    target["flagless_classification"] = (
+                        detect.get("classification"))
+                    target["llm_review_required"] = bool(
+                        detect.get("llm_review_required"))
+                    target["reply_to_bot"] = kind == "reply_to_bot"
+                    target["reply_to_note"] = kind == "reply_to_note"
+                    if kind in ("pin_to_bot", "pin_to_note"):
+                        target["pin_to_bot"] = kind == "pin_to_bot"
+                        target["pin_to_note"] = kind == "pin_to_note"
+                        target["pin_to_transfer"] = str(
+                            chosen.get("referenced_message_id")
+                            or "") in transfer_post_ids(ledger)
+                        target["pinned_message_id"] = (
+                            str(chosen.get("referenced_message_id")
+                                or "") or None)
+                        target["pinner_id"] = str(
+                            chosen.get("author_id") or "")
+                        target["pinner_name"] = (
+                            chosen.get("author_name") or "")
+                    target["reply_to_webhook"] = bool(
+                        target.get("reply_to_webhook")
+                        or kind == "reply_to_webhook")
+                    target["reply_to_news_webhook"] = bool(
+                        target.get("reply_to_news_webhook")
+                        or kind == "reply_to_webhook")
+                target["dengon_flags"] = dengon_flags(chosen)
+                target["voluntary_action"] = voluntary_action.route(
+                    chosen.get("content"), target["dengon_flags"],
+                    context=_action_context(chosen))
+                targets.append(target)
+                contexts.append(ctx)
+            stock_order = [m for _ts, m in queue[lanes:]]
+            first = targets[0]
             return result(
-                "reply", kinds[str(chosen.get("id"))],
+                "reply",
+                kinds[str(queue[0][1].get("id"))]
+                if kinds[str(queue[0][1].get("id"))] in (
+                    "dengon_ack", "action_request") else "mention",
                 component="response",
-                stage_hours=_stage_of(ts, stages, now),
-                target=target, context=ctx,
-                mention_kind_value=kinds[str(chosen.get("id"))],
-                dengon_flag_ids=target["dengon_flags"],
+                stage_hours=_stage_of(queue[0][0], stages, now),
+                targets=targets, contexts=contexts,
+                mention_kind_value=kinds[str(queue[0][1].get("id"))],
+                dengon_flag_ids=first["dengon_flags"],
+                api_label_value=first.get("api_label") or "応答",
+                transfer_required=bool(
+                    (first.get("transfer") or {}).get("required")),
                 suppress_forward_fallback=bool(
-                    target.get("forward_to_channel_id")))
-
-    mentions = sorted(
-        ((ts, msg) for ts, msg in candidates
-         if kinds.get(str(msg.get("id"))) not in (
-             "dengon_ack", "action_request")
-         and str(msg.get("id")) in kinds),
-        key=lambda p: (str(p[1].get("id")) != str(preferred_target_id or ""), p[0], str(p[1].get("id"))))
-    if mentions and selection_mode not in ("periodic", "longterm"):
-        ts, chosen = mentions[0]
-        target, ctx = with_context(snapshot_by_id, chosen)
-        kind = kinds[str(chosen.get("id"))]
-        annotate_forward_target(target, config, kind, "response")
-        target["component"] = "response"
-        _prev = max(
-            (m for m in snapshot_by_id.values()
-             if str(m.get("channel_id") or "")
-             == str(chosen.get("channel_id") or "")
-             and str(m.get("timestamp") or "")
-             < str(chosen.get("timestamp") or "")),
-            key=lambda m: str(m.get("timestamp") or ""),
-            default=None)
-        detect = components.flagless_response_detect(
-            chosen, bot_id, _ml_crew_role_id(config),
-            previous_message=_prev)
-        target["api_label"] = detect.get("api_label") or "応答"
-        target["flagless_classification"] = detect.get("classification")
-        target["llm_review_required"] = bool(
-            detect.get("llm_review_required"))
-        target["reply_to_bot"] = kind == "reply_to_bot"
-        target["reply_to_note"] = kind == "reply_to_note"
-        if kind in ("pin_to_bot", "pin_to_note"):
-            target["pin_to_bot"] = kind == "pin_to_bot"
-            target["pin_to_note"] = kind == "pin_to_note"
-            target["pin_to_transfer"] = str(chosen.get("referenced_message_id") or "") in transfer_post_ids(ledger)
-            target["pinned_message_id"] = (
-                str(chosen.get("referenced_message_id") or "")
-                or None)
-            target["pinner_id"] = str(chosen.get("author_id") or "")
-            target["pinner_name"] = chosen.get("author_name") or ""
-        target["reply_to_webhook"] = bool(
-            target.get("reply_to_webhook")
-            or kind == "reply_to_webhook")
-        target["reply_to_news_webhook"] = bool(
-            target.get("reply_to_news_webhook")
-            or kind == "reply_to_webhook")
-        content_less = is_content_less(chosen)
-        target["dengon_flags"] = dengon_flags(chosen)
-        target["voluntary_action"] = voluntary_action.route(
-            chosen.get("content"), target["dengon_flags"],
-            context=_action_context(chosen))
-        return result(
-            "reply", "mention", component="response",
-            stage_hours=_stage_of(ts, stages, now), target=target,
-            context=ctx, mention_kind_value=kind,
-            dengon_flag_ids=target["dengon_flags"],
-            api_label_value=target["api_label"],
-            transfer_required=bool(
-                (target.get("transfer") or {}).get("required")),
-            suppress_forward_fallback=bool(
-                (target.get("transfer") or {}).get(
-                    "suppress_forward_fallback")))
+                    (first.get("transfer") or {}).get(
+                        "suppress_forward_fallback")))
 
     if not random_candidates:
         return result("none", "no_candidates")
@@ -1030,32 +1105,33 @@ def decide(snapshot, ledger, config, now, rng, probability,
 
     if pool and not b2caps["recent_blocked"]:
         count = min(
-            max_simultaneous,
+            lanes,
             b2caps["recent_post_cap"] - b2caps["recent_post"],
             b2caps["combined_cap"] - b2caps["combined"])
-        passed, chosen_list = components.random_gate_choices(
-            rng, pool, limits["random_probability"], count)
-        # 滞留(発生60秒超)候補はランダム抽選で飢餓させず古い順に捌く。
-        aged = [m for m in pool if m.get("timestamp")
-                and (now - parse_ts(m["timestamp"]))
-                .total_seconds() >= 60]
-        if passed and aged:
-            chosen_list = sorted(aged, key=lambda m: (
-                str(m.get("timestamp") or ""), str(m.get("id"))))[:count]
-        if not passed:
+        if count <= 0:
+            return result("none", "hourly_cap", component="recent",
+                          stage_hours=recent_window)
+        # 最新帯（最直近→直近）優先・帯内ランダムでレーン数分。
+        sel = components.random_select_digests(
+            rng, pool, lanes=count,
+            probability=limits["random_probability"], now=now)
+        if not sel["passed"]:
+            stock_order = sel["remaining"]
             return result("none", "random_gate", component="recent",
                           stage_hours=recent_window)
-        targets, contexts = [], []
-        for chosen_recent in chosen_list:
-            target, ctx = with_context(snapshot_by_id, chosen_recent)
-            annotate_forward_target(target, config, component="recent")
-            target["component"] = "recent"
-            targets.append(target)
-            contexts.append(ctx)
+        order = sel["selected"] + sel["remaining"]
+        targets, contexts, skipped = _wake_targets(
+            order, "recent", count, snapshot_by_id, config, now=now)
+        stock_order = skipped
+        if not targets:
+            return result("none", "no_recent_candidates",
+                          component="recent",
+                          stage_hours=recent_window)
         return result(
             "reply", "random", component="recent",
             stage_hours=recent_window,
-            targets=targets, contexts=contexts)
+            targets=targets, contexts=contexts,
+            api_label_value=targets[0].get("api_label"))
 
     if selection_mode == "recent":
         if pool:
@@ -1065,67 +1141,56 @@ def decide(snapshot, ledger, config, now, rng, probability,
                       component="recent",
                       stage_hours=recent_window)
 
-    if selection_mode == "longterm":
-        staged = rotated_band_queue(
-            components.longterm_band_groups(
-                random_candidates, longterm_band_edges(limits), now),
-            ledger, snapshot_by_id, config, "longterm")
-        if not staged:
-            return result("none", "no_longterm_candidates",
-                          component="longterm")
-        stage_start, queue = staged
+    def _band_reply(component):
+        order, edge = _band_order(
+            rng, random_candidates, component, now)
+        if not order:
+            return None
         if not components.random_gate(
                 rng, limits["random_probability"]):
             return result("none", "random_gate",
-                          component="longterm",
-                          stage_hours=stage_start)
-        targets, contexts = _wake_targets(
-            queue, "longterm", pl_room, snapshot_by_id, config)
+                          component=component, stage_hours=edge)
+        count = min(lanes, pl_room)
+        if count <= 0:
+            return result("none", "hourly_cap",
+                          component=component, stage_hours=edge)
+        targets, contexts, skipped = _wake_targets(
+            order, component, count, snapshot_by_id, config,
+            api_label="定期" if component == "periodic" else "長期",
+            now=now)
+        stock_order[:] = skipped
         return result(
-            "reply", "random", component="longterm",
-            stage_hours=stage_start, targets=targets,
-            contexts=contexts)
+            "reply", "random", component=component,
+            stage_hours=edge, targets=targets, contexts=contexts,
+            api_label_value="定期" if component == "periodic"
+            else "長期")
 
-    banded = rotated_band_queue(
-        components.periodic_band_groups(
-            random_candidates, periodic_band_edges(limits), now),
-        ledger, snapshot_by_id, config, "periodic")
-    if banded:
-        band_ceiling, queue = banded
+    if selection_mode == "longterm":
+        if b2caps["longterm_blocked"]:
+            return result("none", "hourly_cap",
+                          component="longterm")
+        return _band_reply("longterm") or result(
+            "none", "no_longterm_candidates", component="longterm")
+
+    if selection_mode == "periodic":
         if b2caps["periodic_blocked"]:
             return result("none", "hourly_cap",
-                          component="periodic",
-                          stage_hours=band_ceiling)
-        if not components.random_gate(
-                rng, limits["random_probability"]):
-            return result("none", "random_gate",
-                          component="periodic",
-                          stage_hours=band_ceiling)
-        targets, contexts = _wake_targets(
-            queue, "periodic", pl_room, snapshot_by_id, config)
-        return result(
-            "reply", "random", component="periodic",
-            stage_hours=band_ceiling, targets=targets,
-            contexts=contexts)
+                          component="periodic")
+        return _band_reply("periodic") or result(
+            "none", "no_candidates", component="periodic")
 
+    # all: 直近枯渇後は定期→長期の最新帯から選出。
+    if not b2caps["periodic_blocked"]:
+        reply = _band_reply("periodic")
+        if reply:
+            return reply
     if pool:
         return result("none", "hourly_cap", component="recent",
                       stage_hours=recent_window)
-    if selection_mode == "periodic":
-        return result("none", "no_candidates")
-    staged = rotated_band_queue(
-        components.longterm_band_groups(
-            random_candidates, longterm_band_edges(limits), now),
-        ledger, snapshot_by_id, config, "longterm")
-    if staged and not b2caps["longterm_blocked"]:
-        stage_start, queue = staged
-        if components.random_gate(rng, limits["random_probability"]):
-            targets, contexts = _wake_targets(
-                queue, "longterm", pl_room, snapshot_by_id, config)
-            return result(
-                "reply", "random", component="longterm",
-                stage_hours=stage_start, targets=targets,
-                contexts=contexts)
+    if not b2caps["longterm_blocked"]:
+        reply = _band_reply("longterm")
+        if reply:
+            return reply
     return result("none", "no_candidates")
 
 BRIEF_TARGET_KEYS = (
@@ -1136,7 +1201,7 @@ BRIEF_TARGET_KEYS = (
     "pinned_message_id", "pinner_id", "pinner_name",
     "referenced_webhook_id", "reply_ping",
     "referenced_message_id", "is_thread",
-    "parent_id", "parent_name", "scope", "webhook_id", "component",
+    "parent_id", "parent_name", "scope", "webhook_id", "component", "api_label", "dbs_lane",
     "forward_to_channel_id", "transfer", "internal_log",
     "attachment_count", "embed_count", "sticker_count", "has_poll",
     "component_count",

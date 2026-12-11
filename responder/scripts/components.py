@@ -538,30 +538,111 @@ def consecutive_channel_states(snapshot, config, limits, now, bot_id,
 def random_gate(rng, probability):
   return rng.random() < float(probability)
 
-def random_gate_choice(rng, pool, probability):
-  if not random_gate(rng, probability):
-    return False, None
-  if not pool:
-    return True, None
-  return True, rng.choice(pool)
-
 def seeded_random(seed=None):
   return random.Random(seed)
 
-def random_gate_choices(rng, pool, probability, count=1):
-  if not random_gate(rng, probability):
-    return False, []
-  pool = list(pool or [])
+# ランダムモジュール群>ランダムコンポーネント（2026-12-11是正）:
+# 候補→文脈→ソート→ダイジェストを最新順の優先帯（最直近<1h、
+# 直近1-3h、定期3-6/6-12/12-24/24-72/72-168h、長期168h〜段階）
+# で束ね、帯内ランダムに1つずつDBSレーンへ送る。レーン数分を
+# 同時に選出し、残りは連鎖で全て選出できるよう順序を保持する。
+# 応答はそのまま通過。連続制限blockedは選出せずレーンも消費せず
+# 残存として返し、選出可能分が枯渇したら高速回帰を即発火する
+# （blocked残存は投稿fallbackを抑止するが回帰は止めない）。
+DBS_LANES = 3
+_RANDOM_BAND_EDGES_HOURS = (1, 3, 6, 12, 24, 72, 168, 720,
+  2160, 4320, 8760, 26280, 43800, 87600)
+def random_band_label(age_hours):
+  if age_hours is None:
+    return None
+  if age_hours < 1:
+    return "最直近"
+  if age_hours < 3:
+    return "直近"
+  if age_hours < 168:
+    return "定期"
+  return "長期"
+def _digest_age_hours(item, now):
+  stamp = _dict(item).get("timestamp")
+  if not stamp or now is None:
+    return None
   try:
-    count = int(count)
+    return (parse_ts(now) - parse_ts(stamp)).total_seconds() / 3600.0
   except (TypeError, ValueError):
-    count = 1
-  count = max(0, min(count, len(pool)))
-  if count == 0:
-    return True, []
-  if count == 1:
-    return True, [rng.choice(pool)]
-  return True, rng.sample(pool, count)
+    return None
+LOWEST_PRIORITY_TAG = "優先度最低"
+def has_lowest_priority_tag(item):
+  """タグ「優先度最低」判定。内部ログはこのタグとして接続する。"""
+  msg = _dict(item)
+  tags = msg.get("tags") or msg.get("tag") or []
+  if isinstance(tags, str):
+    tags = [tags]
+  return bool(LOWEST_PRIORITY_TAG in tags
+              or _internal_log_priority(msg))
+def digest_tags(item):
+  tags = _dict(item).get("tags") or []
+  tags = [tags] if isinstance(tags, str) else list(tags)
+  if has_lowest_priority_tag(item) \
+          and LOWEST_PRIORITY_TAG not in tags:
+    tags.append(LOWEST_PRIORITY_TAG)
+  return tags
+def fast_regression(blocked_count=0, api_label=None):
+  """高速回帰現在・履歴: ダイジェスト枯渇の瞬間に取得へ回帰し
+  snapshot最新を回収、最新が無ければbeforeして取得する契約。
+  回帰中は候補ゼロとみなさず投稿fallbackを発火させない。"""
+  return {"required": True, "module": "高速回帰現在・履歴",
+    "next_phase": "acquisition", "api_label": api_label,
+    "order": ["snapshot_latest", "before"],
+    "blocked_retained": int(blocked_count or 0),
+    "fallback_post_allowed": False}
+def random_digest_order(rng, digests, now=None, api_label=None):
+  """(選出順, blocked残存[新しい順])。応答は入力順のまま通過。"""
+  items = list(digests or [])
+  if api_label in ("応答", "応答(曖昧)"):
+    return items, []
+  blocked = [m for m in items
+             if _dict(m).get("consecutive_blocked")]
+  blocked.sort(key=lambda m: (str(_dict(m).get("timestamp") or ""),
+               str(_dict(m).get("id") or _dict(m).get("target_id")
+                   or "")), reverse=True)
+  groups = {}
+  for m in items:
+    if _dict(m).get("consecutive_blocked"):
+      continue
+    age = _digest_age_hours(m, now)
+    band = (len(_RANDOM_BAND_EDGES_HOURS) if age is None else
+            next((i for i, e in enumerate(_RANDOM_BAND_EDGES_HOURS)
+                  if age < e), len(_RANDOM_BAND_EDGES_HOURS)))
+    # タグ「優先度最低」はどれだけ新しくても一番後回し。
+    # 媒体船員内部ログはこのタグとして扱う（帯より外側）。
+    key = (has_lowest_priority_tag(m), band)
+    groups.setdefault(key, []).append(m)
+  order = []
+  for key in sorted(groups):
+    group = groups[key][:]
+    rng.shuffle(group)
+    order.extend(group)
+  return order, blocked
+def random_select_digests(rng, digests, lanes=DBS_LANES,
+                          probability=1.0, now=None,
+                          api_label=None):
+  """レーン数分を1つずつ選出。残り・blocked・回帰要否を返す。"""
+  try:
+    lanes = max(0, int(lanes))
+  except (TypeError, ValueError):
+    lanes = DBS_LANES
+  order, blocked = random_digest_order(rng, digests, now, api_label)
+  if not random_gate(rng, probability):
+    return {"passed": False, "selected": [], "remaining": order,
+            "blocked": blocked, "api_label": api_label,
+            "acquisition_regression": None}
+  selected, remaining = order[:lanes], order[lanes:]
+  return {"passed": True, "selected": selected,
+          "remaining": remaining, "blocked": blocked,
+          "api_label": api_label,
+          "acquisition_regression": (
+            fast_regression(len(blocked), api_label)
+            if not order else None)}
 
 _VOICE_ID_RE = re.compile(r"(\d{5,})")
 

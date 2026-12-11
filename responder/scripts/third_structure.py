@@ -2,13 +2,16 @@
 import re
 from datetime import datetime, timedelta, timezone
 from components import parse_ts  # noqa: F401
-API_LABELS = ("直近", "定期", "長期", "応答", "応答(曖昧)", "投稿")
+API_LABELS = ("最直近", "直近", "定期", "長期", "応答", "応答(曖昧)", "投稿")
 LABEL_BY_COMPONENT = {
   "recent": "直近", "periodic": "定期", "longterm": "長期",
   "response": "応答", "response_ambiguous": "応答(曖昧)",
   "post": "投稿", "note": "ノート",
 }
 COMPONENT_BY_LABEL = {v: k for k, v in LABEL_BY_COMPONENT.items()}
+# 最直近は直近より新しい帯。component/cap/レーンは直近と共通で、
+# DBS送付ラベルだけを分ける。
+COMPONENT_BY_LABEL["最直近"] = "recent"
 TAG_NAMES = ("再返信可", "再返信済", "ノート済", "再ノート可",
       "投稿済", "再言及可", "再言及済")
 TAG_RE = re.compile(
@@ -121,39 +124,6 @@ def ledger_excluded_ids_b2(ledger, excluded_ids=None):
         if not note_eligible_tags(
           parse_tags(rec["tags"].get(m, "")))}
   return excluded
-def time_pool(candidates, label, now):
-  now = parse_ts(now)
-  aged = []
-  for ts, msg in candidates or []:
-    age = (now - parse_ts(ts)).total_seconds() / 3600.0
-    if age >= 0:
-      aged.append((age, parse_ts(ts), msg))
-  if label == "直近":
-    for limit in (1.0, 3.0):
-      pool = [a for a in aged if a[0] < limit]
-      if pool:
-        pool.sort(key=lambda a: (a[1], str(a[2].get("id"))),
-             reverse=True)
-        return [a[2] for a in pool], limit
-    return [], 3.0
-  if label == "定期":
-    edges = [3, 6, 12, 24, 72, 168]
-    for i in range(len(edges) - 1):
-      pool = [a for a in aged if edges[i] <= a[0] < edges[i + 1]]
-      if pool:
-        pool.sort(key=lambda a: (a[1], str(a[2].get("id"))))
-        return [a[2] for a in pool], edges[i + 1]
-    return [], 168
-  if label == "長期":
-    edges = [168, 720, 2160, 4320, 8760, 26280, 43800, 87600]
-    for i, start in enumerate(edges):
-      end = edges[i + 1] if i + 1 < len(edges) else float("inf")
-      pool = [a for a in aged if start <= a[0] < end]
-      if pool:
-        pool.sort(key=lambda a: (a[1], str(a[2].get("id"))))
-        return [a[2] for a in pool], start
-    return [], edges[0]
-  return [], None
 def _similar(a, b):
   ta = re.sub(r"\s+", "", (a or "").lower())
   tb = re.sub(r"\s+", "", (b or "").lower())

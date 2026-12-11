@@ -981,6 +981,14 @@ def main():
         plan, fetched, config, bot_id, _excluded, now=_now,
         exhausted_ids=_exh1 | _exh2, ignore_ids=_ignore)
     _acquisition["return_rounds"] = _return_rounds
+    # 高速回帰現在・履歴: 最新snapshot回収→無ければbefore。
+    # exhausted(定期・長期とも)が投稿fallbackの唯一の発火証拠。
+    _acquisition["regression"] = {
+        "module": "高速回帰現在・履歴",
+        "order": ["snapshot_latest", "before"],
+        "exhausted": all(
+            (_acquisition.get(b) or {}).get("exhausted") is True
+            for b in ("periodic", "longterm"))}
     for entry in plan:
         cid = entry["id"]
         if entry.get("container"):
