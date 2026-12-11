@@ -964,7 +964,12 @@ def main():
     cached, to_fetch = {}, []
     for entry in fetch_plan:
         prior = channel_cache.get(entry["id"])
-        if (prior and ((entry.get("thread") or {}).get("archived")
+        # embeds剥離済みvoice-log cacheを再利用するとVC fallbackが
+        # 復活しないため、欠落時は必ず再取得する。
+        _vl_stripped = entry.get("name") == "voice-log" and prior and any(
+            m.get("embed_count") and not m.get("embeds")
+            for m in prior["messages"])
+        if (prior and not _vl_stripped and ((entry.get("thread") or {}).get("archived")
                 or (entry.get("last_message_id")
                 and prior["newest_id"] == entry["last_message_id"]))
                 and (prior["limit"] is None
