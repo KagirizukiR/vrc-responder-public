@@ -36,10 +36,14 @@ def load_json(path, default):
       return json.load(fh)
   except (OSError, ValueError):
     return default
-def recorded_lane(lane,target_id=None,at_epoch=None):
-  """lane記録は対象年齢から分離し、経路証拠そのままを残す。"""
-  return lane if lane in ("primary","fallback","periodic",
-    "longterm","response") else "unknown"
+def recorded_lane(lane,target_id,at_epoch=None):
+  """primaryは対象60秒以内処理の証拠がある時だけ記録。"""
+  if lane!="primary":return lane or "unknown"
+  try:
+    created=((int(target_id)>>22)+1420070400000)/1000
+    at=float(at_epoch)
+  except Exception:return "unknown"
+  return lane if 0<=at-created<=60 else "unknown"
 def reconcile_post_lanes(ledger, archive_dir):
   """lane補完/是正。primary誤記録はunknownへ。"""
   posts=[p for p in ledger.get("posts") or []
@@ -336,12 +340,6 @@ def retire_file(ledger, failed_ids, attempts, path, item, now, error):
   else:
     ledger["failed_message_ids"].append(target)
   failed_ids.add(key)
-  # 終端失敗では再返信可を消費し、失敗対象の再選出ループを閉じる。
-  # 一時失敗・deferralではここへ来ないためタグは残る。
-  if kind == "reply" and third_structure.re_replyable(ledger, target):
-    tags = ledger.setdefault("tags", {})
-    tags[target] = third_structure.append_tag(
-      tags.get(target, ""), "再返信済", now)
   ledger["failed_posts"].append({
     "failed_at": now.isoformat(),
     "kind": kind,

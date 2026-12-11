@@ -61,10 +61,6 @@ def tag_count(tags, name):
   counts = [t["count"] for t in tags if t["name"] == name]
   return max(counts) if counts else 0
 def re_replyable(ledger, message_id):
-  # 内部ログは最低優先度の一回限り。再返信可タグがあっても除外。
-  if str(message_id) in {str(x) for x in
-      (ledger or {}).get("internal_log_target_ids", [])}:
-    return False
   rec = ledger_records(ledger)
   tags = parse_tags(rec["tags"].get(str(message_id), ""))
   if tag_count(tags, "再返信可") <= tag_count(tags, "再返信済"):

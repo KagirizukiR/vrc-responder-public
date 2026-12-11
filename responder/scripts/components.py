@@ -214,9 +214,6 @@ def reconcile_participant_ledger(messages, ledger,
   digest吸収 replied へ再返信可タグを付ける。名前/ID名指し禁止。"""
   ml_ids = {str(m.get("id")) for m in messages or []
             if is_ml_crew_message(m, ml_crew_role_id)}
-  internal_ids = {str(m.get("id")) for m in messages or []
-                  if is_internal_log_message(m, ml_crew_role_id)} | {
-      str(x) for x in ledger.get("internal_log_target_ids", [])}
   rejected = ledger.get("rejected_message_ids") or []
   revived = [str(x) for x in rejected if str(x) in ml_ids]
   if revived:
@@ -236,7 +233,7 @@ def reconcile_participant_ledger(messages, ledger,
     third_structure = None
   for mid in ledger.get("replied_message_ids") or []:
     mid = str(mid)
-    if mid not in ml_ids or mid in posted or mid in internal_ids:
+    if mid not in ml_ids or mid in posted:
       continue
     if third_structure and third_structure.re_replyable(ledger, mid):
       continue
@@ -312,52 +309,6 @@ def participant_role_ok(message, required_role_id, ml_crew_role_id=None):
   # 認証持ち人間、または機械学習媒体船員ロール保有bot。
   return is_ml_crew_message(message, ml_crew_role_id) or \
     has_required_role(message, required_role_id)
-
-def random_candidate_message(message, bot_application_id="",
-                             excluded_ids=(), config=None,
-                             include_internal=False):
-  """定期/長期通常候補の単一正本。取得側(raw)と選出側(snapshot)共用。
-
-  明瞭/曖昧名指し・メンション・るる返信は応答側、内部ログは
-  最低優先度候補(include_internal時のみ)で通常候補に数えない。
-  """
-  msg = dict(_dict(message))
-  author = _dict(msg.get("author"))
-  msg.setdefault("author_id", author.get("id"))
-  msg.setdefault("author_bot", author.get("bot"))
-  member = _dict(msg.get("member"))
-  if member.get("roles") is not None:
-    msg.setdefault("author_roles", member.get("roles"))
-  cfg = _dict(config)
-  required = str(_dict(cfg.get("required_role")).get("id") or "")
-  ml_crew = str(_dict(cfg.get("ml_crew_role")).get("id") or "")
-  if str(msg.get("id")) in {str(x) for x in excluded_ids or ()}:
-    return False
-  if not is_participant_message(msg, bot_application_id, ml_crew):
-    return False
-  if not participant_role_ok(msg, required, ml_crew):
-    return False
-  content = str(msg.get("content") or "")
-  image = any(str(_dict(a).get("content_type") or "").startswith("image/")
-              or str(_dict(a).get("filename") or "").lower().endswith(
-                (".png", ".jpg", ".jpeg", ".gif", ".webp"))
-              for a in msg.get("attachments") or [])
-  if not content.strip() and not image:
-    return False
-  if msg.get("mentions_bot") or msg.get("reply_to_bot"):
-    return False
-  if any(str(_dict(m).get("id")) == str(bot_application_id)
-         for m in msg.get("mentions") or []):
-    return False
-  ref = _dict(msg.get("referenced_message"))
-  if str(ref.get("author_id") or _dict(ref.get("author")).get("id")
-         or "") == str(bot_application_id or "") and bot_application_id:
-    return False
-  if is_internal_log_message(msg, ml_crew):
-    return bool(include_internal)
-  return flagless_response_detect(
-    msg, bot_application_id, ml_crew)["classification"] not in (
-      "clear", "ambiguous")
 
 def role_extract(messages, required_role_id, exempt_ids=None):
   exempt = {str(x) for x in (exempt_ids or [])}
