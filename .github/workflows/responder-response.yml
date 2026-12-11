@@ -66,5 +66,5 @@ jobs:
               git add responder/response/decision.json
               git diff --cached --quiet || git commit -m "Responder response decision [skip ci]"
             fi
-            sleep $((attempt * 2))
+            sleep 1
           done

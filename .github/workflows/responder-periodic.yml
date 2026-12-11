@@ -66,5 +66,5 @@ jobs:
               git add responder/periodic/decision.json
               git diff --cached --quiet || git commit -m "Responder periodic decision [skip ci]"
             fi
-            sleep $((attempt * 2))
+            sleep 1
           done

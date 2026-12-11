@@ -56,7 +56,8 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           SNAPSHOT=$(ls responder/inbox/snapshot-*-fallback.json | tail -n 1)
           ls responder/inbox/snapshot-*.json 2>/dev/null | sort | head -n -48 | xargs -r rm -f
-          git add "$SNAPSHOT" responder/recent/decision.json responder/inbox responder/state/ledger.json responder/outbox responder/knowledge/dengon
+          git add "$SNAPSHOT" responder/recent/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon
+          git add -u responder/inbox
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
           git commit -m "Responder fallback decision [skip ci]"
           for attempt in 1 2 3 4 5 6 7 8; do
@@ -72,8 +73,9 @@ jobs:
               mkdir -p responder/inbox $(dirname responder/recent/decision.json)
               cp /tmp/keep/snapshot-*.json responder/inbox/ || true
               cp /tmp/keep/decision.json responder/recent/decision.json
-              git add responder/inbox responder/recent/decision.json
+              git add -u responder/inbox
+              git add "$SNAPSHOT" responder/recent/decision.json
               git diff --cached --quiet || git commit -m "Responder fallback decision [skip ci]"
             fi
-            sleep $((attempt * 2))
+            sleep 1
           done
