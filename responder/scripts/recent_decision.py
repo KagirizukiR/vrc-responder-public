@@ -291,6 +291,23 @@ def _record_greeting(repo, item, event, now):
   except (OSError, ValueError):
     pass
 
+def other_lanes_empty(paths, now=None):
+  # lane分離後は定期・長期decisionを機械照合し全モード合算する。
+  now = now or datetime.now(timezone.utc)
+  for path in paths:
+    try:
+      with open(path, encoding="utf-8") as fh:
+        d = json.load(fh)
+      gen = datetime.fromisoformat(
+        (d.get("generator") or {}).get("generated_at"))
+    except (OSError, ValueError, TypeError):
+      return False
+    if (d.get("decision") != "none" or d.get("target")
+        or d.get("targets")
+        or not 0 <= (now - gen).total_seconds() <= 180):
+      return False
+  return True
+
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument("--snapshot", required=True)
@@ -323,7 +340,13 @@ def main():
     r.get("decision") == "reply" or r.get("targets")
     or r.get("target") for r in results.values())
   all_fallback = (len(modes) == 3 and all(
-           r.get("fallback_post") for r in results.values()))
+           r.get("fallback_post") for r in results.values())) or (
+    modes == ("recent",)
+    and os.path.basename(os.path.dirname(
+      os.path.abspath(args.output))) == "recent"
+    and results["recent"].get("fallback_post")
+    and other_lanes_empty(
+      (args.periodic_output, args.longterm_output)))
   outputs = {"recent": args.output,
              "periodic": args.periodic_output,
              "longterm": args.longterm_output}
