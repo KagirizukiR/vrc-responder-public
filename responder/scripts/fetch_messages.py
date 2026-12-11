@@ -15,7 +15,7 @@ MAX_WORKERS = 12
 # API上限100で頭打ちし要求/実効をfetch_scopeへ。保持48はworkflow側。
 DISCORD_MESSAGE_LIMIT_MAX, SNAPSHOT_RETENTION = 100, 48
 FETCH_PURPOSES = {
- "reply": "応答/直近/定期/長期候補。長期はこの取得範囲内の候補のみが対象で、範囲外の古い履歴は未取得",
+ "reply": "応答/最直近/直近/定期/長期候補。長期はこの取得範囲内の候補のみが対象で、範囲外の古い履歴は未取得",
  "mention_scan": "応答トリガー(メンション/返信)検知のみ。定期/長期候補には使わない"}
 def effective_limit(requested):
     try: value = int(requested)

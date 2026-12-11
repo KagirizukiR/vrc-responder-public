@@ -882,7 +882,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if selection_mode in ("periodic", "longterm"):
         pool = []
     else:
-        # 最直近(<1h)+直近(1-3h)全量。帯分けはランダム
+        # 最直近(5分以内)+直近(5分-3h)全量。帯分けはランダム
         # コンポーネント側で最新帯優先・帯内ランダムに配る。
         pool = components.recent_pool(
             random_candidates, recent_window, now)
@@ -964,6 +964,21 @@ def decide(snapshot, ledger, config, now, rng, probability,
             if component in ("recent", "periodic", "longterm")
             else [],
             "acquisition_regression": _regression,
+            # 候補なし（exhausted証拠あり・blocked無し）はAPI
+            # フォールバック送信で「投稿」へ転送し、その回の
+            # 返信・応答基盤を終了する。
+            "api_fallback_transfer": (
+                {"to_api_label": "投稿", "end_round": True}
+                if decision == "none" and reason in (
+                    "no_candidates", "no_recent_candidates",
+                    "no_periodic_candidates",
+                    "no_longterm_candidates")
+                and not blocked_candidates
+                and isinstance(snapshot.get("acquisition"), dict)
+                and all((snapshot["acquisition"].get(b) or {}).get(
+                    "exhausted") is True
+                    for b in ("periodic", "longterm"))
+                else None),
             "blocked_candidates": [
                 {"target_id": str(m.get("id")),
                  "channel_id": str(m.get("channel_id") or ""),
@@ -1150,7 +1165,8 @@ def decide(snapshot, ledger, config, now, rng, probability,
                 rng, limits["random_probability"]):
             return result("none", "random_gate",
                           component=component, stage_hours=edge)
-        count = min(lanes, pl_room)
+        # DBS worker pool: 定期1/長期1（応答3/直近各3と分離）。
+        count = min(1, pl_room)
         if count <= 0:
             return result("none", "hourly_cap",
                           component=component, stage_hours=edge)

@@ -133,10 +133,12 @@ def _ruru_clear(text, previous_is_ruru=False):
 def ruru_named(content):
   return _ruru_clear(str(content or ""))
 def return_component(candidate_count, round_no=0, max_rounds=3):
-  """帰還: フラグ無し抽出直後、全落ちなら取得へ回帰→beforeして回帰。"""
+  """高速回帰履歴コンポネント: 抽出で全落ちしたら即before回帰。
+  帰還コンポーネント（フラグ無し抽出直後）と単一正本。"""
   dropped = not candidate_count
   back = dropped and round_no < max_rounds
   return {"all_dropped": dropped, "return_to_acquisition": back,
+          "module": "高速回帰履歴", "order": ["before"],
           "round": round_no, "max_rounds": max_rounds,
           "next_phase": "acquisition" if back else "definition"}
 def flagless_response_detect(message, bot_application_id="",
@@ -542,20 +544,20 @@ def seeded_random(seed=None):
   return random.Random(seed)
 
 # ランダムモジュール群>ランダムコンポーネント（2026-12-11是正）:
-# 候補→文脈→ソート→ダイジェストを最新順の優先帯（最直近<1h、
-# 直近1-3h、定期3-6/6-12/12-24/24-72/72-168h、長期168h〜段階）
+# 候補→文脈→ソート→ダイジェストを最新順の優先帯（最直近5分以内、
+# 直近5分-3h、定期3-6/6-12/12-24/24-72/72-168h、長期168h〜段階）
 # で束ね、帯内ランダムに1つずつDBSレーンへ送る。レーン数分を
 # 同時に選出し、残りは連鎖で全て選出できるよう順序を保持する。
 # 応答はそのまま通過。連続制限blockedは選出せずレーンも消費せず
 # 残存として返し、選出可能分が枯渇したら高速回帰を即発火する
 # （blocked残存は投稿fallbackを抑止するが回帰は止めない）。
 DBS_LANES = 3
-_RANDOM_BAND_EDGES_HOURS = (1, 3, 6, 12, 24, 72, 168, 720,
+_RANDOM_BAND_EDGES_HOURS = (5/60, 3, 6, 12, 24, 72, 168, 720,
   2160, 4320, 8760, 26280, 43800, 87600)
 def random_band_label(age_hours):
   if age_hours is None:
     return None
-  if age_hours < 1:
+  if age_hours < 5/60:
     return "最直近"
   if age_hours < 3:
     return "直近"

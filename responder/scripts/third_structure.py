@@ -227,6 +227,11 @@ def build_digest(snapshot_by_id, candidate):
   strong = [str(m.get("id")) for m in ordered
        if str(m.get("id")) in reasons]
   return {"candidate_id": str(candidate.get("id")),
+      # 文脈A-D: A前後2件 B類似/同一ユーザ拡張後2回
+      # Cリプライ先後2回 D全リプライ前後2件
+      "context_layers": {"A": "前後2件",
+        "B": "類似/同一ユーザ拡張後2回",
+        "C": "リプライ先後2回", "D": "全リプライ前後2件"},
       "messages": ordered,
       "message_ids": [str(m.get("id")) for m in ordered],
       "strong_message_ids": strong,
