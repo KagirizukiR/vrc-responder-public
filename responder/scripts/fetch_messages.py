@@ -466,6 +466,36 @@ def fetch_member_roles(token, guild_id, user_id):
 def fetch_guild_member(token, guild_id, user_id):
     return api_get(token, f"/guilds/{guild_id}/members/{user_id}")
 
+def fetch_guild_members(token, guild_id):
+    """サーバメンバ一覧正本: 船員profile全員照合用。
+    username/bot/nick/roles/joined_atだけ保持しsnapshotへ入れる。
+    gateway snapshotが空でもfallback snapshotで照合できる。"""
+    members, after = {}, None
+    while True:
+        path = f"/guilds/{guild_id}/members?limit=1000"
+        if after:
+            path += f"&after={after}"
+        batch = api_get(token, path) or []
+        for raw in batch:
+            user = raw.get("user") or {}
+            uid = str(user.get("id") or "")
+            if not uid:
+                continue
+            info = {"roles": [str(r) for r in raw.get("roles") or []]}
+            for key, val in (("username", user.get("username")),
+                             ("global_name", user.get("global_name")),
+                             ("nick", raw.get("nick")),
+                             ("bot", user.get("bot")),
+                             ("joined_at", raw.get("joined_at"))):
+                if val is not None:
+                    info[key] = val
+            members[uid] = info
+        if len(batch) < 1000:
+            return members
+        after = str((batch[-1].get("user") or {}).get("id") or "")
+        if not after:
+            return members
+
 def fetch_single_message(token, channel_id, message_id):
     return api_get(
         token, f"/channels/{channel_id}/messages/{message_id}")
@@ -748,6 +778,7 @@ def main():
     guild_roles = []
     guild_channels = []
     guild_emojis = []
+    guild_members = {}
     if config["channels"]:
         try:
             guild_id = fetch_guild_id(token, str(config["channels"][0]["id"]))
@@ -766,6 +797,12 @@ def main():
                 guild_channels = fetch_guild_channels(token, guild_id)
             except Exception as exc:  # noqa: BLE001
                 errors_note = f"guild channels fetch failed: {exc}"
+                print(f"WARNING: {errors_note}", file=sys.stderr)
+                errors.append({"channel_id": None, "error": errors_note})
+            try:
+                guild_members = fetch_guild_members(token, guild_id)
+            except Exception as exc:  # noqa: BLE001
+                errors_note = f"guild members fetch failed: {exc}"
                 print(f"WARNING: {errors_note}", file=sys.stderr)
                 errors.append({"channel_id": None, "error": errors_note})
             try:
@@ -1181,6 +1218,8 @@ def main():
         "bot_application_id": bot_id,
         "guild_id": guild_id,
         "guild_emojis": guild_emojis,
+        "guild_members": guild_members,
+        "member_count": len(guild_members),
         "voice_participants": voice_participants,
         "required_role": required_role,
         "ml_crew_role": ml_crew_role,
