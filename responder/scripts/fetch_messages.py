@@ -129,51 +129,17 @@ def _msg_author_id(raw):
                or (raw.get("author") or {}).get("id") or "")
 
 def _participant_candidate(raw, bot_id, excluded, config):
-    author = raw.get("author") or {}
-    required = str(((config or {}).get("required_role") or {})
-                   .get("id") or "")
-    ml_crew = str(((config or {}).get("ml_crew_role") or {})
-                  .get("id") or "")
-    roles = {str(r) for r in
-             (raw.get("member") or {}).get("roles") or []}
-    ml_bot = bool(ml_crew and (raw.get("author_has_ml_crew_role")
-                                or ml_crew in roles))
-    if (str(raw.get("id")) in excluded or raw.get("webhook_id")
-            or ((raw.get("author_bot") or author.get("bot"))
-                and not ml_bot)
-            or _msg_author_id(raw) == str(bot_id)
-            or not (raw.get("content") or "").strip()):
-        return False
-    if "author_has_required_role" in raw or \
-            "author_has_ml_crew_role" in raw:
-        # 選出側と同じくロール不明(None)は候補に数えない。
-        # 数えると帰還取得が止まり定期が内部ログだけになる。
-        return raw.get("author_has_required_role") is True or \
-            raw.get("author_has_ml_crew_role") is True
-    member = raw.get("member")
-    if member is not None and (required or ml_crew):
-        roles = {str(r) for r in member.get("roles") or []}
-        return bool(roles & ({required, ml_crew} - {""}))
-    return True
+    sys.path.insert(0, HERE)
+    import components
+    return components.participant_candidate_message(
+        raw, bot_id, excluded, config)
 
 def _random_candidate(raw, bot_id, excluded, config):
-    """定期/長期の通常候補だけ。名指し・曖昧・内部ログで帰還を止めない。"""
-    if not _participant_candidate(raw, bot_id, excluded, config):
-        return False
-    content = str(raw.get("content") or "")
-    if "るる" in content or raw.get("mentions_bot"):
-        return False
-    if any(str((m or {}).get("id")) == str(bot_id)
-           for m in raw.get("mentions") or []):
-        return False
-    ref = raw.get("referenced_message") or {}
-    if _msg_author_id(ref) == str(bot_id):
-        return False
-    # 内部ログは最低優先度。帰還判定では通常候補として数えない。
-    return not (raw.get("author_has_ml_crew_role")
-                and len(content) > 10 and content[0] == "`"
-                and content[3] == ":" and content[6] == ":"
-                and content[9] == "`")
+    """取得側候補判定は選出側と単一正本(components)へ委譲。"""
+    sys.path.insert(0, HERE)
+    import components
+    return components.random_candidate_message(
+        raw, bot_id, excluded, config)
 
 def _dest_id(entry, by_id):
     home = str((entry.get("thread") or {}).get("parent_id")
@@ -183,46 +149,37 @@ def _dest_id(entry, by_id):
 
 def _blocked_map(plan, fetched, config, bot_id, now=None,
                  ignore_ids=()):
-    # 選出側components.consecutive_channel_statesと同一判定:
-    # limitはconfig、exempt投稿はtrailingに数えない、24h窓。
+    # blocked判定も選出側componentsへ単一正本化。
     by_id = {str(c.get("id")): c
              for c in (config or {}).get("channels", [])}
     now = now or datetime.now(timezone.utc)
-    try:
-        limit = int(((config or {}).get("limits") or {}).get(
-            "max_consecutive_text_replies", 2))
-    except (TypeError, ValueError):
-        limit = 2
-    ignore = {str(x) for x in ignore_ids or ()}
-    blocked = {}
+    messages = []
     for entry in plan:
         raw_list, exc, _c = fetched.get(entry["id"], (None, 1, False))
-        if exc is not None or not raw_list:
+        if exc is not None:
             continue
-        pairs = sorted(((ts, raw) for raw in raw_list
-                        if str(raw.get("id")) not in ignore
-                        and (ts := _msg_ts(raw)) is not None),
-                       key=lambda p: p[0])
-        if not pairs:
-            continue
-        trailing = 0
-        for _ts, raw in reversed(pairs):
-            if _msg_author_id(raw) != str(bot_id):
-                break
-            trailing += 1
-        home = str((entry.get("thread") or {}).get("parent_id")
-                   or entry["id"])
-        voice = (by_id.get(home) or {}).get("kind") == "voice"
-        blocked[entry["id"]] = bool(
-            not voice and limit > 0 and trailing >= limit
-            and (now - pairs[-1][0]).total_seconds() < 24 * 3600)
-    # 転送先(日記→ざつだん等)が連続制限中なら元channelもblocked。
-    # 自宛先blockedは転送先が空いていても消さない(選出側と一致)。
+        for raw in raw_list or []:
+            messages.append({**raw, "channel_id": entry["id"],
+                "parent_id": (entry.get("thread") or {}).get("parent_id"),
+                "is_thread": bool(entry.get("thread")),
+                "author_id": _msg_author_id(raw)})
+    sys.path.insert(0, HERE)
+    import components
+    states = components.consecutive_channel_states(
+        {"messages": messages}, config,
+        (config or {}).get("limits") or {}, now, bot_id,
+        ignore_message_ids=ignore_ids)
+    blocked = {cid: bool(st.get("blocked"))
+               for cid, st in states.items()}
     for entry in plan:
-        dest = _dest_id(entry, by_id)
-        if blocked.get(dest):
+        if blocked.get(_dest_id(entry, by_id)):
             blocked[entry["id"]] = True
     return by_id, blocked
+
+def _is_target_entry(entry, by_id):
+    home = str((entry.get("thread") or {}).get("parent_id")
+               or entry["id"])
+    return home in by_id
 
 def acquisition_state(plan, fetched, config, bot_id, excluded_ids=(),
                       now=None, exhausted_ids=(), ignore_ids=()):
@@ -242,7 +199,8 @@ def acquisition_state(plan, fetched, config, bot_id, excluded_ids=(),
     for band, (lo, hi) in bands.items():
         cand = blocked_cand = history = False
         for entry in plan:
-            if entry.get("container") or entry.get("scope") != "reply":
+            if entry.get("container") or entry.get("scope") != "reply" \
+                    or not _is_target_entry(entry, by_id):
                 continue
             raw_list, exc, _c = fetched.get(
                 entry["id"], (None, 1, False))
@@ -299,6 +257,7 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
     for round_no in range(max(0, int(max_rounds))):
         if any(
                 entry.get("scope") == "reply"
+                and _is_target_entry(entry, by_id)
                 and not entry.get("container")
                 and not blocked.get(_dest_id(entry, by_id))
                 and fetched.get(entry["id"], (None, 1, False))[1] is None
@@ -313,6 +272,7 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
                 entry["id"], (None, 1, False))
             if (entry.get("container")
                     or entry.get("scope") != "reply"
+                    or not _is_target_entry(entry, by_id)
                     or blocked.get(_dest_id(entry, by_id))
                     or exc is not None or not raw_list
                     or entry["id"] in exhausted
@@ -742,6 +702,33 @@ def prior_channel_cache(output_dir):
                   "limit": limits.get(cid)}
             for cid, msgs in cache.items()}
 
+def channel_index(snapshot):
+    """sidecar: channel別newest_id+件数だけの軽量索引（本体0.4%規模）。"""
+    idx = {}
+    for m in snapshot.get("messages") or []:
+        cid = str(m.get("channel_id") or "")
+        if not cid or not m.get("id"):
+            continue
+        e = idx.setdefault(cid, {"newest_id": "0", "count": 0})
+        e["count"] += 1
+        if int(m["id"]) > int(e["newest_id"]):
+            e["newest_id"] = str(m["id"])
+    return {"fetched_at": snapshot.get("fetched_at"),
+            "message_count": len(snapshot.get("messages") or []),
+            "channels": idx}
+def snapshot_delta(prior, snapshot):
+    """base+delta: 追加/変更messageと削除idだけ。本体再送を止める土台。"""
+    old = {str(m["id"]): m for m in (prior or {}).get("messages") or []
+           if m.get("id")}
+    new = {str(m["id"]): m for m in snapshot.get("messages") or []
+           if m.get("id")}
+    changed = [m for mid, m in new.items()
+               if old.get(mid) != m]
+    return {"fetched_at": snapshot.get("fetched_at"),
+            "base_fetched_at": (prior or {}).get("fetched_at"),
+            "added_or_changed": changed,
+            "removed_ids": sorted(set(old) - set(new)),
+            "message_count": len(new)}
 def archived_discovery_due(prior, now):
     """archived再探索は30分毎。欠落時は初回として実施。"""
     stamp = (prior or {}).get("archived_discovered_at")
@@ -1257,6 +1244,17 @@ def main():
         json.dump(snapshot, fh, ensure_ascii=False,
                   separators=(",", ":"))
         fh.write("\n")
+    # 差分+sidecarを併記（後方互換）。公開queue律速の本体再送を
+    # 将来delta公開へ切り替えるための実測土台。
+    for label, payload in (("delta", snapshot_delta(prior_snap, snapshot)),
+                           ("index", channel_index(snapshot))):
+        # snapshot-*.json globに拾われない名前（消費側誤認防止）
+        side = os.path.join(args.output_dir,
+                            label + "-" + name[len("snapshot-"):])
+        with open(side, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False,
+                      separators=(",", ":"))
+            fh.write("\n")
     print(f"wrote {path}: {len(messages)} messages, {len(errors)} errors")
     return 0
 

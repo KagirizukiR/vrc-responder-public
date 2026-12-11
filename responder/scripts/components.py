@@ -310,6 +310,72 @@ def participant_role_ok(message, required_role_id, ml_crew_role_id=None):
   return is_ml_crew_message(message, ml_crew_role_id) or \
     has_required_role(message, required_role_id)
 
+def _normalize_raw_message(message):
+  # 取得側raw(Discord API形式)とsnapshot正規化形式を単一判定へ揃える。
+  msg = dict(_dict(message))
+  author = _dict(msg.get("author"))
+  if author:
+    msg.setdefault("author_id", author.get("id"))
+    if "author_bot" not in msg and "bot" in author:
+      msg["author_bot"] = bool(author.get("bot"))
+  if "message_type" not in msg and "type" in msg:
+    msg["message_type"] = msg.get("type")
+  member = msg.get("member")
+  if isinstance(member, dict) and "author_roles" not in msg:
+    msg["author_roles"] = member.get("roles") or []
+  ref = _dict(msg.get("referenced_message"))
+  if ref and "reply_to_bot" not in msg:
+    msg["reply_to_bot"] = str(
+      _dict(ref.get("author")).get("id") or ref.get("author_id")
+      or "")
+  return msg
+
+def participant_candidate_message(message, bot_id="", excluded=(),
+                                  config=None):
+  """取得側・選出側共通の参加者候補判定(単一正本)。
+  人間+@機械学習媒体船員のみ、ロール不明は候補に数えない。"""
+  msg = _normalize_raw_message(message)
+  config = _dict(config)
+  required = str(_dict(config.get("required_role")).get("id") or "")
+  ml_crew = str(_dict(config.get("ml_crew_role")).get("id") or "")
+  if str(msg.get("id")) in {str(x) for x in excluded or ()}:
+    return False
+  if not str(msg.get("content") or "").strip():
+    return False
+  if not is_participant_message(msg, bot_id, ml_crew):
+    return False
+  if "author_has_required_role" in msg or \
+      "author_has_ml_crew_role" in msg:
+    return msg.get("author_has_required_role") is True or \
+      msg.get("author_has_ml_crew_role") is True
+  if required or ml_crew:
+    if isinstance(msg.get("member"), dict) or \
+        "author_roles" in msg:
+      return participant_role_ok(msg, required, ml_crew)
+  return True
+
+def random_candidate_message(message, bot_id="", excluded=(),
+                             config=None):
+  """通常(random)候補判定の単一正本。取得側帰還判定と選出側で共用。
+  明瞭/曖昧名指し・メンション・bot返信・内部ログは通常候補に
+  数えない(応答/最低優先度側の対象)。第三者言及は通常候補。"""
+  msg = _normalize_raw_message(message)
+  config = _dict(config)
+  ml_crew = str(_dict(config.get("ml_crew_role")).get("id") or "")
+  if not participant_candidate_message(msg, bot_id, excluded, config):
+    return False
+  if is_internal_log_message(msg, ml_crew) or msg.get("internal_log"):
+    return False
+  if msg.get("mentions_bot") or any(
+      str(_dict(m).get("id")) == str(bot_id)
+      for m in msg.get("mentions") or []):
+    return False
+  if msg.get("reply_to_bot") is True or (
+      bot_id and str(msg.get("reply_to_bot") or "") == str(bot_id)):
+    return False
+  detect = flagless_response_detect(msg, bot_id, ml_crew)
+  return detect.get("classification") == "third_party"
+
 def role_extract(messages, required_role_id, exempt_ids=None):
   exempt = {str(x) for x in (exempt_ids or [])}
   return [
