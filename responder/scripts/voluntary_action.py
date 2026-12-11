@@ -20,6 +20,8 @@ _NON_EXECUTION=re.compile(
  r"|(?:自分で|私が|僕が|俺が).{0,12}(?:削除|消|買|送|投稿)(?:する|した|します)"
  r"|(?:削除|購入|投稿)(?:は|って)(?:どう|何|必要|禁止|ダメ)")
 ROUTES=(("reminder",r"リマインド|思い出させ|忘れないよう|催促",["dengon.record"],"reminder_windowをdengon.recordへ。開始・終了・宛先・内容を復唱"),
+("education",r"教育|授業|講義|(?:みんな|他人|相手|船員|初心者).{0,10}(?:教え|説明)|教える(?:こと|役)|教えてあげ",["education.packet","wz.search","reply.enqueue_bundle"],"教育:強制アクセス+WZ全機能で自分の情報と新しく調べた情報を他人に教える。出典区別・推測禁止"),
+("architecture_access",r"記憶アーキテクチャ|知ってること全部|全部思い出|記憶全部|全ての記憶",["memory_architecture.access","wz.access"],"記憶アーキテクチャ全層(恒久/知見/ログ/メモリ)へアクセス。半強制使用・無関係言及禁止"),
 ("research",r"調べ|検索|探して|教えてほしい|教えて|最新|意味|違い|比較|天気|価格|ニュース",["research.term_lookup","research.term_record"],"知見・term_lookup優先、必要時だけweb検索。私的文脈を出さない"),
 ("relay",r"伝えて|知らせて|言っておいて|連絡して",["dengon.record"],"dengon.recordへ保存しack。宛先曖昧なら推測せず確認"),
 ("memory",r"覚えて|メモして|記録して|保持して",["memory.push"],"任意行動>記憶:船員自身は船員・プッシュ、他は知見・プッシュへ保存し復唱"),
@@ -28,6 +30,8 @@ OTHER_ROUTE=("other",None,["action.route","knowledge.receive","reply.enqueue_bun
 _ACK="ack_message_id_or_enqueue_id";_DID="dengon_id_or_path"
 PLANS={
  "reminder":(["宛先・開始・終了・内容を確定","dengon.recordへ保存","ackで復唱"],[_DID,_ACK]),
+ "education":(["education.packetで強制アクセス+WZ取得","不足分を検索・調査で補う","出典区別して相手に教える(enqueue)"],["taught_summary","sources","delivered_message_id_or_enqueue_id"]),
+ "architecture_access":(["memory_architecture.accessで全層取得","関係分だけ使う","結果を提示"],["access_summary","stores_used"]),
  "research":(["term_lookupで知見照会","不足時のみweb検索","出典付きで回答、必要時term_record"],["answer_summary","sources_or_term_record_path"]),
  "relay":(["宛先を一意に確定(曖昧なら確認)","dengon.recordへ保存","ackで復唱"],[_DID,_ACK]),
  "memory":(["保存内容と船員自身か確定","memory.pushへ保存","復唱"],["memory_path",_ACK]),
