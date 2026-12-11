@@ -7,6 +7,7 @@ import os
 import random
 import re
 import tempfile
+import time
 from collections import Counter as _Counter
 from datetime import datetime, timedelta, timezone
 LIB_REL = os.path.join("responder", "permanent", "vocabulary.md")
@@ -283,25 +284,39 @@ def _audit_cache_path(repo):
       "ruru-phrase-audit-" + key + ".json")
 def phrase_bias_audit(repo, texts=None):
   if texts is None:
-    signature = _audit_signature(repo)
+    # signatureはsnapshot到着毎に変わり全走査(実測40秒)がenqueue毎に
+    # 再発したため、600秒TTL+再計算lockで1プロセスだけ再計算する。
     cache = _audit_cache_path(repo)
+    cached = None
     try:
       with open(cache, encoding="utf-8") as fh:
         cached = json.load(fh)
-      if cached.get("signature") == [list(p) for p in signature]:
+      if time.time() - float(cached.get("cached_at") or 0) < 600:
         return cached["audit"]
     except (OSError, ValueError, KeyError, TypeError):
-      pass
-    audit = phrase_bias_audit(repo, collect_own_texts(repo))
+      cached = None
+    lock_fh = open(cache + ".lock", "a+", encoding="utf-8")
     try:
-      tmp = cache + ".tmp-" + str(os.getpid())
-      with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"signature": signature, "audit": audit}, fh,
-            ensure_ascii=False)
-      os.replace(tmp, cache)
-    except OSError:
-      pass
-    return audit
+      try:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      except BlockingIOError:
+        if cached is not None:
+          return cached["audit"]
+        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+        with open(cache, encoding="utf-8") as fh:
+          return json.load(fh)["audit"]
+      audit = phrase_bias_audit(repo, collect_own_texts(repo))
+      try:
+        tmp = cache + ".tmp-" + str(os.getpid())
+        with open(tmp, "w", encoding="utf-8") as fh:
+          json.dump({"cached_at": time.time(), "audit": audit}, fh,
+              ensure_ascii=False)
+        os.replace(tmp, cache)
+      except OSError:
+        pass
+      return audit
+    finally:
+      lock_fh.close()
   all_rows = texts
   # 機械VC挨拶/時報は定型が仕様であり、LLM定型句偏りに混ぜない。
   rows = [r for r in all_rows
@@ -1179,6 +1194,8 @@ def review_packet(repo, now=None, audit_result=None):
       "recent_rate": x["recent_rate"]}
       for x in exceeded[:8]]
   packet = {"packet": "vocab_review", "wake_llm": wake,
+      "dispatch": {"library_diagnosis": "mechanical_worker",
+                   "library_debugger": "subagent"},
       "signature": signature,
       "reasons": a["review_reasons"][:8], "targets": rows,
       "bias": bias,
