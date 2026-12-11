@@ -7,7 +7,7 @@ import random
 import re
 import tempfile
 from collections import Counter as _Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 LIB_REL = os.path.join("responder", "permanent", "vocabulary.md")
 LIB_DIR_REL = os.path.join("responder", "permanent", "vocabulary")
 LIB_INDEX_REL = os.path.join(LIB_DIR_REL, "index.json")
@@ -75,6 +75,23 @@ def _clean_own_text(text):
   text = re.sub(r"\n対象:.*$", "", text, flags=re.S)
   text = re.sub(r"https?://\S+|<@!?\d+>", "", text).strip()
   return text if len(text) >= 3 else ""
+def _stamp_utc(stamp):
+  """posted/snapshotはISO(UTC)、noteファイル名はJST。混在ソートで
+  直近windowが9時間ずれるため、UTCの14桁へ機械正規化する。"""
+  raw = str(stamp or "")
+  try:
+    parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+      parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S")
+  except ValueError:
+    pass
+  digits = re.sub(r"\D", "", raw)[:14].ljust(14, "0")
+  try:
+    jst = datetime.strptime(digits, "%Y%m%d%H%M%S")
+    return (jst - timedelta(hours=9)).strftime("%Y%m%d%H%M%S")
+  except ValueError:
+    return digits
 def collect_own_texts(repo, snapshot_limit=12):
   items = {}
   def add(stamp, text, source):
@@ -82,9 +99,7 @@ def collect_own_texts(repo, snapshot_limit=12):
     if not text:
       return
     key = re.sub(r"\s+", "", text)
-    raw_stamp = str(stamp or "")
-    digits = re.sub(r"\D", "", raw_stamp)[:14]
-    items.setdefault(key, {"at": digits.ljust(14, "0"), "text": text, "source": source,
+    items.setdefault(key, {"at": _stamp_utc(stamp), "text": text, "source": source,
       "source_kind": "mechanical" if is_mechanical_text(text) else "llm"})
   posted = os.path.join(repo, "responder", "posted")
   if os.path.isdir(posted):
