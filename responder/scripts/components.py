@@ -570,6 +570,12 @@ def voice_join_events(snapshot, config, ledger, now,
   cooldown = float(cfg.get("cooldown_minutes", 120)) * 60
   instant = float(cfg.get("instant_rejoin_seconds", 3))
   farewell_delay = float(cfg.get("farewell_delay_seconds", 3))
+  # fallback管轄移転: primary(Gateway)が1分以内に挨拶したら台帳で止まる。
+  # voice-log側が即queueすると台帳未着地で二重投稿になるため60秒待つ。
+  fallback_delay = float(cfg.get("fallback_delay_seconds", 60))
+  # fallback管轄移転: primary(Gateway)が1分以内に挨拶したら台帳で止まる。
+  # voice-log側が即queueすると台帳未着地で二重投稿になるため60秒待つ。
+  fallback_delay = float(cfg.get("fallback_delay_seconds", 60))
   bot_id = str(config.get("bot_application_id") or "")
   participants = snapshot.get("voice_participants") or {}
   authors = {}
@@ -670,7 +676,7 @@ def voice_join_events(snapshot, config, ledger, now,
           if x["participant_id"] == pid and x["action"] == "join"), None)
       if next_join and (next_join["event_at"] - event_at).total_seconds() < instant:
         continue
-      if age < farewell_delay or age > max_age:
+      if age < max(farewell_delay, fallback_delay) or age > max_age:
         continue
       kind = "farewell"
     else:
@@ -682,7 +688,7 @@ def voice_join_events(snapshot, config, ledger, now,
         kind = "return"
       else:
         kind = "join"
-      if age < -60 or age > max_age:
+      if age < fallback_delay or age > max_age:
         continue
     event_id = f"{raw['message_id']}-{pid}"
     if kind != "join":
