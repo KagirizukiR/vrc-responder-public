@@ -181,17 +181,27 @@ def _dest_id(entry, by_id):
     return str((by_id.get(home) or {}).get(
         "reply_via_forward_channel_id") or entry["id"])
 
-def _blocked_map(plan, fetched, config, bot_id, now=None):
+def _blocked_map(plan, fetched, config, bot_id, now=None,
+                 ignore_ids=()):
+    # 選出側components.consecutive_channel_statesと同一判定:
+    # limitはconfig、exempt投稿はtrailingに数えない、24h窓。
     by_id = {str(c.get("id")): c
              for c in (config or {}).get("channels", [])}
     now = now or datetime.now(timezone.utc)
+    try:
+        limit = int(((config or {}).get("limits") or {}).get(
+            "max_consecutive_text_replies", 2))
+    except (TypeError, ValueError):
+        limit = 2
+    ignore = {str(x) for x in ignore_ids or ()}
     blocked = {}
     for entry in plan:
         raw_list, exc, _c = fetched.get(entry["id"], (None, 1, False))
         if exc is not None or not raw_list:
             continue
         pairs = sorted(((ts, raw) for raw in raw_list
-                        if (ts := _msg_ts(raw)) is not None),
+                        if str(raw.get("id")) not in ignore
+                        and (ts := _msg_ts(raw)) is not None),
                        key=lambda p: p[0])
         if not pairs:
             continue
@@ -204,14 +214,64 @@ def _blocked_map(plan, fetched, config, bot_id, now=None):
                    or entry["id"])
         voice = (by_id.get(home) or {}).get("kind") == "voice"
         blocked[entry["id"]] = bool(
-            not voice and trailing >= 2
+            not voice and limit > 0 and trailing >= limit
             and (now - pairs[-1][0]).total_seconds() < 24 * 3600)
     # 転送先(日記→ざつだん等)が連続制限中なら元channelもblocked。
+    # 自宛先blockedは転送先が空いていても消さない(選出側と一致)。
     for entry in plan:
         dest = _dest_id(entry, by_id)
-        if dest in blocked:
-            blocked[entry["id"]] = blocked[dest]
+        if blocked.get(dest):
+            blocked[entry["id"]] = True
     return by_id, blocked
+
+def acquisition_state(plan, fetched, config, bot_id, excluded_ids=(),
+                      now=None, exhausted_ids=(), ignore_ids=()):
+    """帯別に候補有無・blocked候補・未取得履歴残存を機械証拠化。
+
+    snapshot範囲内全滅≠候補ゼロ。exhaustedは、blocked候補も
+    未取得履歴も無い場合だけTrue(投稿フォールバック発火条件)。"""
+    excluded = {str(x) for x in excluded_ids or ()}
+    exhausted = {str(x) for x in exhausted_ids or ()}
+    now = now or datetime.now(timezone.utc)
+    by_id, blocked = _blocked_map(
+        plan, fetched, config, bot_id, now, ignore_ids)
+    bands = {"periodic": (now - timedelta(hours=168),
+                          now - timedelta(hours=3)),
+             "longterm": (None, now - timedelta(hours=168))}
+    out = {}
+    for band, (lo, hi) in bands.items():
+        cand = blocked_cand = history = False
+        for entry in plan:
+            if entry.get("container") or entry.get("scope") != "reply":
+                continue
+            raw_list, exc, _c = fetched.get(
+                entry["id"], (None, 1, False))
+            if exc is not None or raw_list is None:
+                history = True  # 取得失敗は尽くした証拠にならない
+                continue
+            is_blocked = bool(blocked.get(_dest_id(entry, by_id)))
+            for raw in raw_list:
+                ts = _msg_ts(raw)
+                if ts is None or ts > hi or (lo and ts < lo):
+                    continue
+                if _random_candidate(raw, bot_id, excluded, config):
+                    if is_blocked:
+                        blocked_cand = True
+                    else:
+                        cand = True
+            if is_blocked or entry["id"] in exhausted:
+                continue
+            stamps = [ts for raw in raw_list
+                      if (ts := _msg_ts(raw)) is not None]
+            # 上限未到達=履歴終端。定期は最古が168h超なら帯を覆済み。
+            if len(raw_list) >= entry["limit"] and stamps and (
+                    band == "longterm" or min(stamps) >= lo):
+                history = True
+        out[band] = {"candidate": cand,
+                     "blocked_candidate": blocked_cand,
+                     "history_remaining": history,
+                     "exhausted": not (cand or blocked_cand or history)}
+    return out
 
 def _append_older(fetched, entry, older):
     for raw in older:
@@ -220,7 +280,8 @@ def _append_older(fetched, entry, older):
     fetched[entry["id"]] = (list(raw_list) + older, None, is_cached)
 
 def acquisition_return_pages(token, plan, fetched, config, bot_id,
-                             excluded_ids=(), max_rounds=3, now=None):
+                             excluded_ids=(), max_rounds=3, now=None,
+                             ignore_ids=()):
     """台帳照合で全脱落したら取得へ帰還しbeforeで探す（1.4）。
 
     長期帯だけ残っても直近・定期は全脱落のため、168h以内の
@@ -228,7 +289,8 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
     excluded = {str(x) for x in excluded_ids or ()}
     errors, exhausted = [], set()
     now = now or datetime.now(timezone.utc)
-    by_id, blocked = _blocked_map(plan, fetched, config, bot_id, now)
+    by_id, blocked = _blocked_map(plan, fetched, config, bot_id, now,
+                                  ignore_ids)
     def in_band(raw):
         # 直近だけでは定期は全脱落。定期帯3〜168hで帰還を判定する。
         ts = _msg_ts(raw)
@@ -244,7 +306,7 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
                     raw, bot_id, excluded, config)
                     for raw in fetched[entry["id"]][0] or [])
                 for entry in plan):
-            return errors, round_no
+            return errors, round_no, exhausted
         jobs = []
         for entry in plan:
             raw_list, exc, _cached = fetched.get(
@@ -264,7 +326,7 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
             if before and stamps and min(stamps) >= now - timedelta(hours=168):
                 jobs.append((entry, before))
         if not jobs:
-            return errors, round_no
+            return errors, round_no, exhausted
         results = _parallel(
             lambda job: fetch_channel(
                 token, job[0]["id"], job[0]["limit"],
@@ -279,56 +341,66 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
             if len(older) < entry["limit"]:
                 exhausted.add(entry["id"])
             _append_older(fetched, entry, older)
-    return errors, max(0, int(max_rounds))
+    return errors, max(0, int(max_rounds)), exhausted
 
 def add_longterm_boundary_pages(token, plan, fetched, config,
-                                bot_id, now, excluded_ids=()):
-    """長期候補がblocked宛先へ集中する飢餓を機械的に外す。
+                                bot_id, now, excluded_ids=(),
+                                max_rounds=3, ignore_ids=()):
+    """未blocked宛先で長期候補が無ければbefore深掘りを継続する。
 
-    未blocked宛先で長期帯の参加者候補が無いreply channelだけ、
-    168h境界（到達済みなら最古）より前の1ページを追加する。
-    全channel深掘りせず、snapshot間隔と取得量を守る。"""
+    1巡=対象channel並列1ページ、最大3巡でsnapshot間隔を守る。
+    ページが上限未満なら履歴終端としてexhaustedに記録する。"""
     excluded = {str(x) for x in excluded_ids or ()}
     boundary = now - timedelta(hours=168)
-    by_id, blocked = _blocked_map(plan, fetched, config, bot_id, now)
-    jobs = []
-    for entry in plan:
-        if entry.get("container") or entry.get("scope") != "reply":
-            continue
-        raw_list, exc, _cached = fetched.get(entry["id"], (None, 1, False))
-        if exc is not None or not raw_list \
-                or len(raw_list) < entry["limit"]:
-            continue
-        if blocked.get(_dest_id(entry, by_id)):
-            continue
-        if any((_msg_ts(raw) or now) <= boundary
-               and _random_candidate(raw, bot_id, excluded, config)
-               for raw in raw_list):
-            continue
-        stamps = [ts for raw in raw_list
-                  if (ts := _msg_ts(raw)) is not None]
-        if not stamps:
-            continue
-        if min(stamps) > boundary:
-            before = str(int((boundary.timestamp() * 1000
-                              - 1420070400000)) << 22)
-        else:
-            before = str(min(
-                (str(raw.get("id")) for raw in raw_list
-                 if raw.get("id")), key=int))
-        jobs.append((entry, before))
-    results = _parallel(
-        lambda job: fetch_channel(
-            token, job[0]["id"], job[0]["limit"], before=job[1]),
-        jobs)
-    errors = []
-    for (entry, _before), (older, exc) in zip(jobs, results):
-        if exc is not None:
-            errors.append({"channel_id": entry["id"],
-                           "scope": "reply", "error": str(exc)})
-            continue
-        _append_older(fetched, entry, older or [])
-    return errors
+    by_id, blocked = _blocked_map(plan, fetched, config, bot_id, now,
+                                  ignore_ids)
+    errors, exhausted = [], set()
+    for _round in range(max(0, int(max_rounds))):
+        jobs = []
+        for entry in plan:
+            if entry.get("container") or entry.get("scope") != "reply":
+                continue
+            raw_list, exc, _cached = fetched.get(
+                entry["id"], (None, 1, False))
+            if exc is not None or not raw_list \
+                    or len(raw_list) < entry["limit"] \
+                    or entry["id"] in exhausted:
+                continue
+            if blocked.get(_dest_id(entry, by_id)):
+                continue
+            if any((_msg_ts(raw) or now) <= boundary
+                   and _random_candidate(raw, bot_id, excluded, config)
+                   for raw in raw_list):
+                continue
+            stamps = [ts for raw in raw_list
+                      if (ts := _msg_ts(raw)) is not None]
+            if not stamps:
+                continue
+            if min(stamps) > boundary:
+                before = str(int((boundary.timestamp() * 1000
+                                  - 1420070400000)) << 22)
+            else:
+                before = str(min(
+                    (str(raw.get("id")) for raw in raw_list
+                     if raw.get("id")), key=int))
+            jobs.append((entry, before))
+        if not jobs:
+            break
+        results = _parallel(
+            lambda job: fetch_channel(
+                token, job[0]["id"], job[0]["limit"], before=job[1]),
+            jobs)
+        for (entry, _before), (older, exc) in zip(jobs, results):
+            if exc is not None:
+                errors.append({"channel_id": entry["id"],
+                               "scope": "reply", "error": str(exc)})
+                exhausted.add(entry["id"])
+                continue
+            older = older or []
+            if len(older) < entry["limit"]:
+                exhausted.add(entry["id"])
+            _append_older(fetched, entry, older)
+    return errors, exhausted
 
 def fetch_guild_id(token, channel_id):
     channel = api_get(token, f"/channels/{channel_id}")
@@ -652,7 +724,9 @@ def main():
     parser.add_argument("--suffix", default="")
     args = parser.parse_args()
 
-    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip().strip("\"'").strip()
+    token = token[4:].strip() if token[:4].lower() == "bot " else token.strip("\"'").strip()
+    token = token[4:].strip() if token[:4].lower() == "bot " else token
     if not token:
         print("DISCORD_BOT_TOKEN is not set", file=sys.stderr)
         return 1
@@ -886,13 +960,27 @@ def main():
                         _ledger, _ref):
                     _excluded.add(_ref)
     except Exception:  # noqa: BLE001
-        _excluded = []
-    _return_errors, _return_rounds = acquisition_return_pages(
-        token, plan, fetched, config, bot_id, _excluded)
+        _excluded, _ledger = [], {}
+    try:
+        sys.path.insert(0, HERE)
+        import cap_accounting
+        _ignore = cap_accounting.consecutive_exempt_bot_message_ids(
+            _ledger)
+    except Exception:  # noqa: BLE001
+        _ignore = ()
+    _now = datetime.now(timezone.utc)
+    _return_errors, _return_rounds, _exh1 = acquisition_return_pages(
+        token, plan, fetched, config, bot_id, _excluded, now=_now,
+        ignore_ids=_ignore)
     errors.extend(_return_errors)
-    errors.extend(add_longterm_boundary_pages(
-        token, plan, fetched, config, bot_id,
-        datetime.now(timezone.utc), _excluded))
+    _lt_errors, _exh2 = add_longterm_boundary_pages(
+        token, plan, fetched, config, bot_id, _now, _excluded,
+        ignore_ids=_ignore)
+    errors.extend(_lt_errors)
+    _acquisition = acquisition_state(
+        plan, fetched, config, bot_id, _excluded, now=_now,
+        exhausted_ids=_exh1 | _exh2, ignore_ids=_ignore)
+    _acquisition["return_rounds"] = _return_rounds
     for entry in plan:
         cid = entry["id"]
         if entry.get("container"):
@@ -1100,6 +1188,7 @@ def main():
         "member_fallback_fetches": member_fallback_count,
         "referenced_fallback_fetches": referenced_fallback_count,
         "errors": errors,
+        "acquisition": _acquisition,
         "messages": messages,
     }
     os.makedirs(args.output_dir, exist_ok=True)

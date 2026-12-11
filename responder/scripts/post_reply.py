@@ -330,7 +330,9 @@ def _main_locked():
        "--archive-dir outside the real state",
        file=sys.stderr)
     return 2
-  token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+  token = os.environ.get("DISCORD_BOT_TOKEN", "").strip().strip("\"'").strip()
+  token = token[4:].strip() if token[:4].lower() == "bot " else token.strip("\"'").strip()
+  token = token[4:].strip() if token[:4].lower() == "bot " else token
   if not token and not args.dry_run:
     print("DISCORD_BOT_TOKEN is not set", file=sys.stderr)
     return 1
@@ -392,6 +394,9 @@ def _main_locked():
     if reason == "consecutive":
       entry["consecutive_deferrals"] = int(
         entry.get("consecutive_deferrals", 0)) + 1
+    if reason == "auth":
+      entry["auth_deferrals"] = int(
+        entry.get("auth_deferrals", 0)) + 1
     entry.setdefault("first_deferred_at", now.isoformat())
     entry["last_deferred_at"] = now.isoformat()
     entry["last_reason"] = "deferred_" + reason
@@ -401,8 +406,9 @@ def _main_locked():
     attempts_changed = True
   def auth_deferred(target):
     # 認証障害で待機中のitemは期限・attempt上限で焼かない。
-    return (attempts.get(target) or {}).get(
-      "last_reason") == "deferred_auth"
+    entry = attempts.get(target) or {}
+    return (entry.get("last_reason") == "deferred_auth"
+      or int(entry.get("auth_deferrals", 0)) > 0)
   def drop_attempt(target):
     nonlocal attempts_changed
     if target in attempts:
@@ -619,11 +625,13 @@ def _main_locked():
     if kind == "reply" and target in replied and not \
         third_structure.re_replyable(ledger, target):
       print(f"skip {path}: target {target} already replied")
-      drop_attempt(attempt_key)
+      drop_attempt(attempt_key); archive_file(args.archive_dir)
+      changed = True; attempts_changed = True
       continue
     if kind == "transfer" and target in transferred:
       print(f"skip {path}: transfer {target} already posted")
-      drop_attempt(attempt_key)
+      drop_attempt(attempt_key); archive_file(args.archive_dir)
+      changed = True; attempts_changed = True
       continue
     if key in failed_ids and not item.get("requeued_at"):
       print(f"skip {path}: {key} previously failed; "
@@ -664,6 +672,7 @@ def _main_locked():
     _att = attempts.get(attempt_key) or {}
     is_resend = (
       str(_att.get("last_reason", "")).startswith("send_error")
+      or int(_att.get("auth_deferrals", 0)) > 0
       or "requeued_at" in item
     )
     component = None
@@ -677,6 +686,18 @@ def _main_locked():
         component = item["component"]
       else:
         component = "periodic"
+    # 既存queue含め最終段でも投稿フォールバックをざつだん！へ強制
+    # (VC挨拶exemptは対象外)。
+    try:
+      import components as _comp
+      _forced=_comp.post_destination(
+        channel_id,config,component=item.get("component"),
+        api_label=item.get("api_label"),target_id=target,
+        exempt_kind=item.get("exempt_kind"))
+      if _forced!=channel_id:
+        channel_id=_forced;item["forward_to_channel_id"]=None
+    except Exception:
+      pass
     exempt = cap_accounting.is_exempt_post(item) or item.get("internal_log") or item.get("internal_log")
     if (kind == "reply" and not exempt
         and item.get("reason") not in ("mention",
@@ -728,7 +749,7 @@ def _main_locked():
           break
     dest_channel_id = str(
       item.get("forward_to_channel_id") or channel_id)
-    if (kind == "reply" and not exempt
+    if (kind == "reply" and not exempt and not is_resend
         and item.get("reason") not in ("mention",
                        "dengon_ack")
         and not args.dry_run and token):

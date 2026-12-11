@@ -119,10 +119,12 @@ _RURU_CLEAR_TAIL = re.compile(
   r"|かわいい|すき|だいすき|えらい|すごい|"
   + _RURU_REQUEST[3:])
 _EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+# 第三者言及は具体形だけ。るる+助詞(に等)は明瞭側を優先する。
+_RURU_REFERENCE = re.compile(
+  r"るる(?:ちゃん|さん)?(?:の(?:投稿|発言|話|こと|言葉|ノート|絵|写真)"
+  r"|が(?:言ってた|言った|投稿した|話してた|書いてた))")
 def _ruru_clear(text, previous_is_ruru=False):
   for m in re.finditer("るる", text):
-    if m.start() == 0 or previous_is_ruru:
-      return True
     tail = text[m.end():]
     stripped = re.sub(r"^(?:ちゃん|さん)?(?:ー+|〜+)?", "", tail)
     if _RURU_CLEAR_TAIL.match(tail) or _EMOJI_RE.match(stripped):
@@ -156,6 +158,16 @@ def flagless_response_detect(message, bot_application_id="",
   prev = _dict(previous_message)
   previous_is_ruru = bool(bot_application_id) and str(
     prev.get("author_id") or "") == str(bot_application_id)
+  if _RURU_REFERENCE.search(text):
+    # 直前がるる発言なら会話継続の可能性をLLM判定へ即時wakeし、
+    # 文脈が無ければ第三者言及として通常候補へ通過させる。
+    if not previous_is_ruru:
+      return {"classification": "third_party", **base}
+    return {"classification": "ambiguous",
+            "kind": "ruru_named_ambiguous",
+            "api_label": "応答(曖昧)", "llm_review_required": True,
+            "skip_abstract_modules": True,
+            "next_phase": "context", "internal_log": False}
   if _ruru_clear(text, previous_is_ruru):
     return {"classification": "clear", "kind": "ruru_named",
             "api_label": "応答", "llm_review_required": False,
@@ -427,6 +439,17 @@ def response_forward_channel_id(message, config, kind=None,
   """ピン感謝はその場。対象外応答/名指しと日記はざつだん！へ。"""
   return _forward_dest(home_channel_id(message), config,
                        kind, component, lane)
+
+def post_destination(channel_id, config, component=None, api_label=None,
+                     target_id=None, exempt_kind=None):
+  """投稿フォールバック宛先はざつだん！固定。VC挨拶だけ例外。"""
+  if exempt_kind == "vc_greeting":
+    return str(channel_id or "")
+  if component == "post" or api_label == "投稿" or str(
+      target_id or "").startswith("post-"):
+    return str(((config or {}).get("response_module") or {}).get(
+        "forward_channel_id") or "1449210377912061992")
+  return str(channel_id or "")
 
 def route_for_channel(channel_id, config, kind=None, component=None,
                       lane=None, parent_id=None):

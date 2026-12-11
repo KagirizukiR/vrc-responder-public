@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -368,7 +369,15 @@ def _load_usage(repo):
     return []
   try:
     with open(path, encoding="utf-8") as fh:
-      data = json.load(fh)
+      raw = fh.read()
+    try:
+      data = json.loads(raw)
+    except ValueError:
+      # 旧・並行書き込み破損（先頭[]＋空行＋配列本体）を救済し、
+      # 次回recordのatomic書き込みで正規化する。
+      body = raw.replace("\x00", "")
+      start = body.find("\n {")
+      data = json.loads("[" + body[start + 1:]) if start >= 0 else []
     return data if isinstance(data, list) else []
   except (ValueError, OSError):
     return []
@@ -537,15 +546,21 @@ def record(repo, expressions, category="", now=None,
            "channel_id": channel_id,
            "source_kind": kind or infer_source_kind(cat, expr)})
   stamp = now or datetime.now(timezone.utc).isoformat()
-  usage = _load_usage(repo)
-  for row in rows:
-    usage.append({**row, "at": stamp})
-  usage = usage[-1000:]
   path = os.path.join(repo, USAGE_REL)
   os.makedirs(os.path.dirname(path), exist_ok=True)
-  with open(path, "w", encoding="utf-8") as fh:
-    json.dump(usage, fh, ensure_ascii=False, indent=1)
-    fh.write("\n")
+  # 並行laneのrecordが同一fileを切り詰め合って破損させたため、
+  # lock内で再読込し、tmp→replaceのatomic書き込みに統一する。
+  with open(path + ".lock", "a+", encoding="utf-8") as lock_fh:
+    fcntl.flock(lock_fh, fcntl.LOCK_EX)
+    usage = _load_usage(repo)
+    for row in rows:
+      usage.append({**row, "at": stamp})
+    usage = usage[-1000:]
+    tmp = path + ".tmp-" + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+      json.dump(usage, fh, ensure_ascii=False, indent=1)
+      fh.write("\n")
+    os.replace(tmp, path)
   return {"recorded": [r["expression"] for r in rows],
       "unresolved": unresolved,
       "records": rows,

@@ -111,6 +111,7 @@ def decision_record(snapshot, result, fallback_allowed=True,
     "digest": result.get("digest"),
     "remaining_digests": bool(result.get("remaining_digests")),
     "fallback_post": fallback,
+    "blocked_candidates": result.get("blocked_candidates") or [],
     # 伝言期限（recentのみ、hook wake条件）
     "dengon_broadcast_due": dengon_due or [],
     "phase_ms": result.get("phase_ms"),
@@ -291,6 +292,18 @@ def _record_greeting(repo, item, event, now):
   except (OSError, ValueError):
     pass
 
+def acquisition_exhausted(snapshot_path):
+  # snapshot範囲内全滅≠候補ゼロ。定期・長期とも帰還取得を
+  # 尽くした証拠(acquisition.exhausted)がある場合だけTrue。
+  # blocked候補・未取得履歴が残る/証拠なしは発火させない。
+  try:
+    with open(snapshot_path, encoding="utf-8") as fh:
+      acq = json.load(fh).get("acquisition") or {}
+  except (OSError, ValueError):
+    return False
+  return all((acq.get(band) or {}).get("exhausted") is True
+             for band in ("periodic", "longterm"))
+
 def other_lanes_empty(paths, now=None):
   # lane分離後は定期・長期decisionを機械照合し全モード合算する。
   now = now or datetime.now(timezone.utc)
@@ -339,14 +352,15 @@ def main():
   any_candidate = any(
     r.get("decision") == "reply" or r.get("targets")
     or r.get("target") for r in results.values())
-  all_fallback = (len(modes) == 3 and all(
+  all_fallback = acquisition_exhausted(args.snapshot) and (
+    (len(modes) == 3 and all(
            r.get("fallback_post") for r in results.values())) or (
     modes == ("recent",)
     and os.path.basename(os.path.dirname(
       os.path.abspath(args.output))) == "recent"
     and results["recent"].get("fallback_post")
     and other_lanes_empty(
-      (args.periodic_output, args.longterm_output)))
+      (args.periodic_output, args.longterm_output))))
   outputs = {"recent": args.output,
              "periodic": args.periodic_output,
              "longterm": args.longterm_output}

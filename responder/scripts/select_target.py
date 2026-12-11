@@ -499,6 +499,10 @@ def extract_unflagged(ctx, unflagged):
                       or msg.get("channel_id") or "")
         state = ctx["channel_states"].get(dest_id)
         if state and state.get("blocked"):
+            # 連続制限で候補を消さない。blocked候補としてdecisionへ
+            # 可視化し、投稿fallback誤発火と無言脱落を防ぐ。宛先が
+            # 空けば次snapshotで通常候補へ戻る（新規stateなし）。
+            out.append((idx, ts, {**msg, "consecutive_blocked": True}))
             continue
         out.append((idx, ts, msg))
     return {"candidates": out, "kinds": kinds, "flagless": flagless,
@@ -824,9 +828,13 @@ def decide(snapshot, ledger, config, now, rng, probability,
             max_age_hours=(float("inf")
                            if selection_mode == "longterm"
                            else None),timing=timing)
+    blocked_candidates = [
+        (ts, msg) for ts, msg in candidates
+        if msg.get("consecutive_blocked")]
     random_candidates = [
         (ts, msg) for ts, msg in candidates
         if str(msg.get("id")) not in kinds
+        and not msg.get("consecutive_blocked")
     ]
     if selection_mode in ("periodic", "longterm"):
         pool = []
@@ -848,6 +856,10 @@ def decide(snapshot, ledger, config, now, rng, probability,
                dengon_flag_ids=None, api_label_value=None,
                transfer_required=False,
                suppress_forward_fallback=False):
+        if decision == "none" and blocked_candidates \
+                and reason.startswith("no_"):
+            # blocked候補残存時は候補ゼロではない。投稿fallback不可。
+            reason = "consecutive_blocked"
         if targets is None:
             targets = [target] if target else []
         if contexts is None:
@@ -878,6 +890,26 @@ def decide(snapshot, ledger, config, now, rng, probability,
             "digest": _timed_digest(snapshot_by_id,targets,timing),
             "remaining_digests": bool(
                 len(random_candidates) > len(targets)),
+            # 候補ストック: 生成中に次候補を先行ダイジェスト化し、
+            # 再送要求で再取得・再抽出なしに即選出できる形。
+            "candidate_stock": [
+                {"target_id": str(m.get("id")),
+                 "channel_id": str(m.get("channel_id") or ""),
+                 "timestamp": m.get("timestamp"),
+                 "digest": _timed_digest(snapshot_by_id, [m], None)}
+                for m in sorted(pool, key=lambda m: (
+                    str(m.get("timestamp") or ""), str(m.get("id"))))
+                if str(m.get("id")) not in
+                {str(t.get("id")) for t in targets}][:20]
+            if component == "recent" else [],
+            "blocked_candidates": [
+                {"target_id": str(m.get("id")),
+                 "channel_id": str(m.get("channel_id") or ""),
+                 "timestamp": m.get("timestamp")}
+                # 直近滞留を先頭へ（古いblockedで埋もれさせない）
+                for _ts, m in sorted(blocked_candidates,
+                    key=lambda p: (p[0], str(p[1].get("id"))),
+                    reverse=True)][:20],
             "worker_contract": (WORKER_CONTRACT
                                 if decision == "reply" else None),
             "fallback_post": decision == "none" and reason in (
@@ -933,8 +965,17 @@ def decide(snapshot, ledger, config, now, rng, probability,
         kind = kinds[str(chosen.get("id"))]
         annotate_forward_target(target, config, kind, "response")
         target["component"] = "response"
+        _prev = max(
+            (m for m in snapshot_by_id.values()
+             if str(m.get("channel_id") or "")
+             == str(chosen.get("channel_id") or "")
+             and str(m.get("timestamp") or "")
+             < str(chosen.get("timestamp") or "")),
+            key=lambda m: str(m.get("timestamp") or ""),
+            default=None)
         detect = components.flagless_response_detect(
-            chosen, bot_id, _ml_crew_role_id(config))
+            chosen, bot_id, _ml_crew_role_id(config),
+            previous_message=_prev)
         target["api_label"] = detect.get("api_label") or "応答"
         target["flagless_classification"] = detect.get("classification")
         target["llm_review_required"] = bool(
@@ -994,6 +1035,13 @@ def decide(snapshot, ledger, config, now, rng, probability,
             b2caps["combined_cap"] - b2caps["combined"])
         passed, chosen_list = components.random_gate_choices(
             rng, pool, limits["random_probability"], count)
+        # 滞留(発生60秒超)候補はランダム抽選で飢餓させず古い順に捌く。
+        aged = [m for m in pool if m.get("timestamp")
+                and (now - parse_ts(m["timestamp"]))
+                .total_seconds() >= 60]
+        if passed and aged:
+            chosen_list = sorted(aged, key=lambda m: (
+                str(m.get("timestamp") or ""), str(m.get("id"))))[:count]
         if not passed:
             return result("none", "random_gate", component="recent",
                           stage_hours=recent_window)
