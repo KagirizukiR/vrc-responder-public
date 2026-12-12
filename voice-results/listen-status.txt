@@ -3,4 +3,5 @@
 [+2526ms] eligible_present=3
 [+5891ms] utterance 1 kind=human
 [+9307ms] utterance 2 kind=human
-enc_bytes=1264 utterances=2 partial=true flushes=2 first_flush_sec=10.0 elapsed_sec=17.0
+[+17446ms] utterance 3 kind=human
+enc_bytes=1600 utterances=3 partial=true flushes=3 first_flush_sec=10.0 elapsed_sec=24.0
