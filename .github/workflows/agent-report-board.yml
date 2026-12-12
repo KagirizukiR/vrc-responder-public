@@ -9,8 +9,7 @@ on:
     paths:
       - ".github/workflows/agent-report-board.yml"
       - "responder/scripts/agent_report.py"
-  push:
-    paths: ["agent-report-requests/**"]
+      - "agent-report-requests/**"
 permissions:
   contents: read
 concurrency:
