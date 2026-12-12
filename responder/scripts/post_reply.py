@@ -38,27 +38,32 @@ def load_json(path, default):
   except (OSError, ValueError):
     return default
 def recorded_lane(lane,target_id,at_epoch=None):
-  """primaryは対象60秒以内処理の証拠がある時だけ記録。"""
-  if lane!="primary":return lane or "unknown"
-  try:
-    created=((int(target_id)>>22)+1420070400000)/1000
-    at=float(at_epoch)
-  except Exception:return "unknown"
-  return lane if 0<=at-created<=60 else "unknown"
+  """laneはclaim/wake証拠で決まる。対象年齢でprimaryを
+  unknownへ落とさない(直近対象は最大3時間古い)。"""
+  return lane or "unknown"
 def reconcile_post_lanes(ledger, archive_dir):
-  """lane補完/是正。primary誤記録はunknownへ。"""
-  posts=[p for p in ledger.get("posts") or []
-         if not p.get("lane") or p.get("lane")=="primary"]
-  if not posts:return 0
+  """lane補完/是正。primary誤記録はunknownへ。
+  最直近はwake lane=most_recent_*を証拠にapi_label/laneを台帳へ補完し
+  経路観測の対象にする(cap/連続/exactly-once判定には使わない記録のみ)。"""
+  all_posts=ledger.get("posts") or []
+  posts=[p for p in all_posts
+         if not p.get("lane") or p.get("lane") in ("primary","unknown")]
   wake=load_json(os.environ.get("RURU_WAKE_LEDGER") or os.path.expanduser(
     "~/workspace/goals/discord-auto-posting-for-task-results/"
     "hidden_files/responder/gateway/wake_ledger.json"),{})
   targets=wake.get("targets") or {};filled=0
+  for post in all_posts:
+    if post.get("api_label")=="最直近":continue
+    e=targets.get(str(post.get("target_message_id"))) or {}
+    if str(e.get("lane") or "").startswith("most_recent"):
+      post["api_label"]="最直近";post["lane"]=e["lane"];filled+=1
+  if not posts:return filled
   for post in posts:
     arch=load_json(os.path.join(archive_dir,"%s-%s.json"%(
       post.get("kind"),post.get("target_message_id"))),{})
     e=targets.get(str(post.get("target_message_id"))) or {}
-    lane=arch.get("lane") or post.get("lane")
+    lane=(arch.get("lane") if arch.get("lane") not in (None,"","unknown")
+          else e.get("lane") or post.get("lane"))
     at=None
     if arch.get("created_at"):
       try:at=parse_ts(arch["created_at"]).timestamp()
@@ -68,8 +73,10 @@ def reconcile_post_lanes(ledger, archive_dir):
     if not lane:
       try:posted=parse_ts(post.get("posted_at")).timestamp()
       except Exception:posted=0
-      if e.get("close_reason")=="enqueued" and e.get("lane") and \
-          abs(posted-float(e.get("closed_epoch") or 0))<=180 and \
+      if (e.get("status")=="enqueued"
+          or e.get("close_reason")=="enqueued") and e.get("lane") and \
+          abs(posted-float(e.get("enqueued_epoch")
+              or e.get("closed_epoch") or 0))<=180 and \
           (not e.get("component") or e.get("component")==post.get("component")):
         lane=e["lane"]
     if lane:
@@ -256,26 +263,10 @@ def trailing_bot_posts(token, channel_id, bot_id, limit=20,
   req = urllib.request.Request(url, headers=H(token))
   with urllib.request.urlopen(req, timeout=30) as resp:
     messages = json.loads(resp.read().decode("utf-8"))
-  ignore = {str(x) for x in (ignore_message_ids or [])}
-  trailing = 0
-  latest_bot_at = None
-  for msg in messages:  # newest first
-    if str(msg.get("id") or "") in ignore:
-      continue
-    author = str((msg.get("author") or {}).get("id") or "")
-    if bot_id and author == str(bot_id):
-      trailing += 1
-      if latest_bot_at is None:
-        try:
-          latest_bot_at = parse_ts(str(msg.get("timestamp")))
-        except Exception:
-          latest_bot_at = None
-    else:
-      break
-  if latest_bot_at is not None and \
-      datetime.now(timezone.utc) - latest_bot_at >= timedelta(hours=24):
-    return 0
-  return trailing
+  # 選出側と単一正本: 24h休眠gapで連投は切れる(components)。
+  return components.trailing_bot_count(
+    messages, bot_id, ignore_message_ids,
+    now=datetime.now(timezone.utc))
 def _existing_in(messages, bot_id, target, content):
   for msg in messages:
     if str((msg.get("author") or {}).get("id") or "") != str(bot_id):
@@ -333,6 +324,11 @@ def is_consecutive_exempt(item):
   # メンション応答・伝言・VC挨拶・ピン留め感謝・リマインドは維持。
   # 内部ログ対象はexemptにせず連続数へ数える。
   if item.get("reason") in ("mention","dengon_ack"):
+    return True
+  # VC聴取同意告知は一回限りのシステム通知。静かなchannelでは
+  # 連続制限で永久に届かないため例外（capは数える）。
+  if str(item.get("target_message_id") or "") == \
+      "post-voice-consent-announce":
     return True
   if item.get("exempt_kind") in cap_accounting.EXEMPT_KINDS:
     return True
@@ -784,7 +780,8 @@ def _main_locked():
         .random_posts_last_hour_by_component(ledger, now)
       b2 = cap_accounting.cap_status_b2(
         ledger, now, limits_cfg)
-      if b2.get(f"{component}_blocked"):
+      _lane = cap_accounting.post_lane(item, now)
+      if b2.get(f"{_lane}_blocked", b2.get(f"{component}_blocked")):
         record_deferral(attempt_key, "cap")
         print(f"skip {path}: hourly cap B2 ({component}, "
            f"counts={cap_counts}) reached; "
@@ -907,7 +904,8 @@ def _main_locked():
              f"({exc}); deferred, not posted", file=sys.stderr)
           continue
         if consecutive_blocked(item, trailing, limit):
-          if int((attempts.get(attempt_key) or {})
+          # 再返信可はタグ消費まで保持し、連続制限で焼かない。
+          if not revival and int((attempts.get(attempt_key) or {})
                  .get("consecutive_deferrals", 0)) >= 3:
             os.makedirs(args.failed_dir, exist_ok=True)
             os.replace(path, os.path.join(args.failed_dir,

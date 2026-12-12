@@ -10,14 +10,17 @@ PROCESSES=("receive","fetch","cache","collate","extract","context","decision",
  "diagnosis","error_collect","watchdog","component","ledger_close")
 DECISION_PHASES=("collate","extract","context","decision")
 CAP=200
-WAKE_STATES=("queued","delivered","started","progress","closed")
-CLOSE_REASONS=("posted","enqueued","rejected","failed","reacted",
+WAKE_STATES=("queued","delivered","started","progress","enqueued","closed")
+# enqueuedはoutbox投入のみで終端ではない(投稿成立/却下/失敗まで未完)。
+CLOSE_REASONS=("posted","rejected","failed","reacted",
  "already_closed","superseded","expired","closed_evidence")
-_TRANSITIONS={"queued":"queued delivered started progress closed",
- "delivered":"queued started progress closed",
- "started":"queued progress closed","progress":"queued progress closed"}
+_TRANSITIONS={"queued":"queued delivered started progress enqueued closed",
+ "delivered":"queued started progress enqueued closed",
+ "started":"queued progress enqueued closed",
+ "progress":"queued progress enqueued closed",
+ "enqueued":"queued progress enqueued closed"}
 _LEGACY=dict.fromkeys(("woken","fallback","wake"),"queued")
-_DEADLINE={"started":360,"progress":360,"queued":120,"delivered":120}
+_DEADLINE={"started":360,"progress":360,"queued":120,"delivered":120,"enqueued":360}
 def _queued_epoch(e):return float(e.get("queued_epoch") or e.get("woken_epoch") or 0)
 def _epoch(v):return time.time() if v is None else float(v)
 START_DEADLINE_S,PROGRESS_DEADLINE_S,AGING_S=120,360,180
@@ -57,6 +60,9 @@ def transition(entry,to,reason=None,now_epoch=None):
  """遷移検証+記録。不正(closedから等)はFalse無変更。"""
  to=_LEGACY.get(to,to);cur=_LEGACY.get(entry.get("status"),
   entry.get("status") or "queued")
+ if cur=="closed" and entry.get("close_reason")=="enqueued":
+  # 旧enqueued閉鎖は誤閉鎖: 中間状態へ戻して終端証拠を待つ。
+  cur="enqueued";entry["status"]="enqueued";entry.pop("close_reason",None)
  if to=="started" and cur in ("started","progress"):to="progress"
  if to not in _TRANSITIONS.get(cur,"").split():return False
  t=_epoch(now_epoch)
