@@ -40,7 +40,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/voicevox
-          key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v1
+          key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v2
 
       - name: VOICEVOX取得(cache miss時)+npm並行導入
         run: |
@@ -53,15 +53,25 @@ jobs:
             NPM_PID=$!
           fi
           if [ "${{ steps.vv-cache.outputs.cache-hit }}" != "true" ]; then
-            mkdir -p /tmp/voicevox/runtime
-            curl -fsSL -o /tmp/download-linux-x64 \
-              https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/download-linux-x64
-            chmod +x /tmp/download-linux-x64
-            /tmp/download-linux-x64 --only onnxruntime models dict \
-              --models-pattern 0.vvm --models-version 0.17.0 \
-              --onnxruntime-version 1.17.3 -o /tmp/voicevox/runtime
+            # 公式downloaderは規約同意の対話が必須でActions非対話では即失敗するため、
+            # 同一公式release assetを直接取得する(クレジット表記で規約遵守)。
+            mkdir -p /tmp/voicevox/runtime/models /tmp/voicevox/runtime/dict
+            cd /tmp/voicevox/runtime
+            curl -fsSL -o models/0.vvm \
+              https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.17.0/0.vvm &
+            curl -fsSL https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.17.3/voicevox_onnxruntime-linux-x64-1.17.3.tgz \
+              | tar xz &
+            curl -fsSL https://downloads.sourceforge.net/open-jtalk/open_jtalk_dic_utf_8-1.11.tar.gz \
+              | tar xz -C dict --strip-components=1 &
             pip install -q --target /tmp/voicevox/pylib \
-              https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl
+              https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl &
+            wait
+            cd "$GITHUB_WORKSPACE"
+            test -s /tmp/voicevox/runtime/models/0.vvm
+            test -s /tmp/voicevox/runtime/dict/sys.dic
+            find /tmp/voicevox/runtime -name "libvoicevox_onnxruntime.so*" | grep .
+            test -d /tmp/voicevox/pylib/voicevox_core
+            ls -l /tmp/voicevox/runtime/models/0.vvm
           fi
           echo "voicevox_setup_sec=$(( $(date +%s) - T0 )) cache_hit=${{ steps.vv-cache.outputs.cache-hit }}" | tee /tmp/setup.log
           du -sh /tmp/voicevox | tee -a /tmp/setup.log

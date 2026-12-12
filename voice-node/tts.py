@@ -8,16 +8,24 @@ usage: tts.py <runtime-dir> <text-file> <out.wav>
 runtime-dir に models/0.vvm, dict/,
 voicevox_onnxruntime-linux-x64-1.17.3/lib/libvoicevox_onnxruntime.so を置く。
 """
-import os, sys, time
+import glob, os, sys, time
 t0 = time.time()
 from voicevox_core.blocking import Onnxruntime, OpenJtalk, Synthesizer, VoiceModelFile
 
 runtime, text_file, out = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(text_file, encoding="utf-8").read().strip() or "こんにちは。るるだよ。"
 style_id = int(os.environ.get("RURU_TTS_STYLE_ID", "10"))
-ort = Onnxruntime.load_once(filename=os.path.join(
-    runtime, "voicevox_onnxruntime-linux-x64-1.17.3/lib/libvoicevox_onnxruntime.so"))
-synth = Synthesizer(ort, OpenJtalk(os.path.join(runtime, "dict")))
+_so = sorted(glob.glob(os.path.join(runtime, "**/libvoicevox_onnxruntime.so*"),
+                       recursive=True))
+if not _so:
+    raise FileNotFoundError("libvoicevox_onnxruntime.so not found under " + runtime)
+ort = Onnxruntime.load_once(filename=_so[0])
+_dict = os.path.join(runtime, "dict")
+if not os.path.exists(os.path.join(_dict, "sys.dic")):
+    _sub = glob.glob(os.path.join(_dict, "*/sys.dic"))
+    if _sub:
+        _dict = os.path.dirname(_sub[0])
+synth = Synthesizer(ort, OpenJtalk(_dict))
 with VoiceModelFile.open(os.path.join(runtime, "models/0.vvm")) as m:
     synth.load_voice_model(m)
 print(f"tts load_ms={int((time.time()-t0)*1000)} style_id={style_id} chars={len(text)}", flush=True)
