@@ -1,18 +1,34 @@
-[+932ms] login ok as るる#0764
-(node:2882) DeprecationWarning: The ready event has been renamed to clientReady to distinguish it from the gateway READY event and will only emit under that name in v15. Please use clientReady instead.
+speak_start_epoch=1797044270.461660679
+deps_start_epoch=1797044258.035610385
+deps_end_epoch=1797044270.440488469
+[+6238ms] login ok as るる#0764
+(node:2742) DeprecationWarning: The ready event has been renamed to clientReady to distinguish it from the gateway READY event and will only emit under that name in v15. Please use clientReady instead.
 (Use `node --trace-deprecation ...` to show where the warning was created)
-[+1242ms] conn signalling -> connecting
-[+1606ms] conn connecting -> connecting
-[+1719ms] conn connecting -> connecting
-[+1827ms] conn connecting -> connecting
-[+1944ms] conn connecting -> ready
-[+1944ms] VOICE READY (UDP discovery + encryption handshake ok)
-[+1944ms] conn ready -> ready
-[+1955ms] player idle -> buffering
-[+2030ms] player buffering -> playing
-[+2031ms] PLAYING
-[+6415ms] player playing -> idle
-[+6416ms] PLAYBACK DONE
-[+6416ms] conn ready -> destroyed
-[+6490ms] done
-exit=0
+[+6830ms] conn signalling -> connecting
+[+7385ms] conn connecting -> connecting
+[+7563ms] conn connecting -> signalling
+node:events:1036
+      reject(new AbortError(undefined, { cause: signal?.reason }));
+             ^
+
+AbortError: The operation was aborted
+    at AbortSignal.abortListener (node:events:1036:14)
+    at [nodejs.internal.kHybridDispatch] (node:internal/event_target:869:20)
+    at AbortSignal.dispatchEvent (node:internal/event_target:810:26)
+    at runAbort (node:internal/abort_controller:561:10)
+    at abortSignal (node:internal/abort_controller:525:3)
+    at AbortController.abort (node:internal/abort_controller:580:5)
+    at Timeout.<anonymous> (file:///home/runner/work/vrc-responder-public/vrc-responder-public/voice-node/node_modules/@discordjs/voice/dist/index.mjs:2484:39)
+    at listOnTimeout (node:internal/timers:685:17)
+    at process.processTimers (node:internal/timers:618:7) {
+  code: 'ABORT_ERR',
+  [cause]: DOMException [AbortError]: This operation was aborted
+      at new DOMException (node:internal/per_context/domexception:76:18)
+      at AbortController.abort (node:internal/abort_controller:579:18)
+      at Timeout.<anonymous> (file:///home/runner/work/vrc-responder-public/vrc-responder-public/voice-node/node_modules/@discordjs/voice/dist/index.mjs:2484:39)
+      at listOnTimeout (node:internal/timers:685:17)
+      at process.processTimers (node:internal/timers:618:7)
+}
+
+Node.js v24.22.3
+exit=1
