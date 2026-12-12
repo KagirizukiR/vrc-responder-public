@@ -25,6 +25,8 @@ def write_report(repo,kind,assignee,task,result,when=None):
     return rel
 
 ROLES=('snapshot','gateway','fallback','library','monitor')
+DISPLAY={'snapshot':'Agent Archibald','gateway':'Agent Iris'}
+def display(role): return DISPLAY.get(role,role)
 SLOT_MIN=10
 def write_dedicated(repo,role,result,when=None):
  if role not in ROLES: raise ValueError('bad role')
@@ -32,7 +34,7 @@ def write_dedicated(repo,role,result,when=None):
  rel='news/agent_report/dedicated/'+role+'/'+stamp.strftime('%Y%m%d-%H%M')+'.md'
  path=os.path.join(repo,rel); os.makedirs(os.path.dirname(path),exist_ok=True)
  with open(path,'w',encoding='utf-8') as fh:
-  fh.write('【専任定期報告】\n専任 : '+role+'\n結果 : '+str(result)+'\n日時 : '+stamp.strftime('%Y/%m/%d %H:%M')+' JST\n')
+  fh.write('【専任定期報告】\n専任 : '+display(role)+'（'+role+'）'+'\n結果 : '+str(result)+'\n日時 : '+stamp.strftime('%Y/%m/%d %H:%M')+' JST\n')
  return rel
 def _last(repo,role):
  import glob,re
@@ -48,15 +50,15 @@ def board(repo,now=None):
  lines=['【専任エージェント生存ボード】'+now.strftime('%Y/%m/%d %H:%M')+' JST（'+str(SLOT_MIN)+'分ごと定期報告、欠落=死んでる疑い）']
  for role in ROLES:
   last=_last(repo,role)
-  if last is None: lines.append('❌ '+role+' : 報告なし（未報告）')
+  if last is None: lines.append('❌ '+display(role)+' : 報告なし（未報告）')
   else:
    age=int((now-last).total_seconds()//60)
    mark='✅' if age<=SLOT_MIN else '❌ 欠落'
-   lines.append(mark+' '+role+' : 最終報告 '+last.strftime('%H:%M')+'（'+str(age)+'分前）')
+   lines.append(mark+' '+display(role)+' : 最終報告 '+last.strftime('%H:%M')+'（'+str(age)+'分前）')
  return '\n'.join(lines)+'\n'
 def _post(url,content):
  import json,urllib.request
- req=urllib.request.Request(url,data=json.dumps({'content':content[:1900]}).encode(),headers={'Content-Type':'application/json'})
+ req=urllib.request.Request(url,data=json.dumps({'content':content[:1900]}).encode(),headers={'Content-Type':'application/json','User-Agent':'DiscordBot (https://github.com/KagirizukiR/vrc-responder-public, 1.0)'})
  with urllib.request.urlopen(req,timeout=30) as r: return r.status
 def post_board(repo):
  url=os.environ.get('DISCORD_WEBHOOK_URL_AGENT_REPORT','')
@@ -66,14 +68,14 @@ def role_secret(role): return 'DISCORD_WEBHOOK_URL_AGENT_'+role.upper()
 def role_board(repo,role,now=None):
  if role not in ROLES: raise ValueError('bad role')
  now=(now or datetime.now(JST)).astimezone(JST); last=_last(repo,role)
- head='【専任エージェント報告:'+role+'】'+now.strftime('%Y/%m/%d %H:%M')+' JST\n'
- if last is None: return head+'❌ '+role+' : 報告なし（未報告、死んでる疑い）\n'
+ head='【専任エージェント報告:'+display(role)+'（'+role+'）】'+now.strftime('%Y/%m/%d %H:%M')+' JST\n'
+ if last is None: return head+'❌ '+display(role)+' : 報告なし（未報告、死んでる疑い）\n'
  age=int((now-last).total_seconds()//60)
  mark='✅' if age<=SLOT_MIN else '❌ 欠落'
  body=''
  p=os.path.join(repo,'news/agent_report/dedicated',role,last.strftime('%Y%m%d-%H%M')+'.md')
  if os.path.exists(p): body=open(p,encoding='utf-8').read()
- return head+mark+' '+role+' : 最終報告 '+last.strftime('%H:%M')+'（'+str(age)+'分前）\n'+body
+ return head+mark+' '+display(role)+' : 最終報告 '+last.strftime('%H:%M')+'（'+str(age)+'分前）\n'+body
 def post_roles(repo,roles):
  out={}
  for role in roles:
