@@ -1141,10 +1141,6 @@ def review_packet(repo, now=None, audit_result=None):
       targets.append((cat, why))
   for cat in a["thin_categories"]:
     add(cat, "薄い")
-  for item in (a.get("word_categories") or {}).get("shortages") or []:
-    cat = item["library_category"]
-    if cat not in [x[0] for x in targets]:
-      targets.append((cat, "単語カテゴリ不足・補完"))
   if a["periodic_note_bias"]:
     add(PERIODIC_NOTE_CATEGORY, "偏り")
   if a["pin_reaction_bias"]:
@@ -1152,6 +1148,10 @@ def review_packet(repo, now=None, audit_result=None):
   for kind, bias in (a.get("vc_greeting_bias") or {}).items():
     if bias:
       add(VC_GREETING_CATEGORIES[kind], "偏り・新規表現生成")
+  for item in (a.get("word_categories") or {}).get("shortages") or []:
+    cat = item["library_category"]
+    if cat not in [x[0] for x in targets]:
+      targets.append((cat, "単語カテゴリ不足・補完"))
   for item in a["duplicates"] + a["broken"]:
     for cat in item.get("categories") or [item.get("category")]:
       add(cat, "重複/破損")
