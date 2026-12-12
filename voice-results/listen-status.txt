@@ -1,4 +1,4 @@
-[+770ms] login ok as るる#0764
-[+2536ms] VOICE READY listening
-[+304537ms] {"listening":true,"channel_id":"1449169222050648169","seconds":300,"utterances":0,"skipped_bot":2}
+[+773ms] login ok as るる#0764
+[+2413ms] VOICE READY listening
+[+604413ms] {"listening":true,"channel_id":"1449169222050648169","seconds":600,"utterances":0,"skipped_bot":3}
 enc_bytes=572
