@@ -5,6 +5,8 @@ on:
   schedule:
     - cron: "*/10 * * * *"
   workflow_dispatch:
+  push:
+    paths: ["agent-report-requests/**"]
 permissions:
   contents: read
 concurrency:
