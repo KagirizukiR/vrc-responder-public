@@ -2,4 +2,5 @@
 [+2526ms] VOICE READY listening
 [+2526ms] eligible_present=3
 [+5891ms] utterance 1 kind=human
-enc_bytes=912 utterances=1 partial=true flushes=1 first_flush_sec=10.0 elapsed_sec=10.0
+[+9307ms] utterance 2 kind=human
+enc_bytes=1264 utterances=2 partial=true flushes=2 first_flush_sec=10.0 elapsed_sec=17.0
