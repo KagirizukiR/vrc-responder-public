@@ -1,35 +1,21 @@
-voicevox_setup_sec=3 cache_hit=
+voicevox_setup_sec=5 cache_hit=
 182M	/tmp/voicevox
-npm_exit=0 total_setup_sec=6
-tts load_ms=1040 style_id=10 chars=34
-tts synth_ms=3589 wav_bytes=286252 credit=VOICEVOX:雨晴はう
+npm_exit=0 total_setup_sec=5
+tts load_ms=792 style_id=10 chars=39
+tts synth_ms=3213 wav_bytes=353324 credit=VOICEVOX:雨晴はう
 tts_wall_sec=4
-[+429ms] login ok as るる#0764
-[+952ms] conn signalling -> connecting
-[+1494ms] conn connecting -> connecting
-[+1675ms] conn connecting -> signalling
-node:events:1036
-      reject(new AbortError(undefined, { cause: signal?.reason }));
-             ^
-
-AbortError: The operation was aborted
-    at AbortSignal.abortListener (node:events:1036:14)
-    at [nodejs.internal.kHybridDispatch] (node:internal/event_target:869:20)
-    at AbortSignal.dispatchEvent (node:internal/event_target:810:26)
-    at runAbort (node:internal/abort_controller:561:10)
-    at abortSignal (node:internal/abort_controller:525:3)
-    at AbortController.abort (node:internal/abort_controller:580:5)
-    at Timeout.<anonymous> (file:///home/runner/work/vrc-responder-public/vrc-responder-public/voice-node/node_modules/@discordjs/voice/dist/index.mjs:2484:39)
-    at listOnTimeout (node:internal/timers:685:17)
-    at process.processTimers (node:internal/timers:618:7) {
-  code: 'ABORT_ERR',
-  [cause]: DOMException [AbortError]: This operation was aborted
-      at new DOMException (node:internal/per_context/domexception:76:18)
-      at AbortController.abort (node:internal/abort_controller:579:18)
-      at Timeout.<anonymous> (file:///home/runner/work/vrc-responder-public/vrc-responder-public/voice-node/node_modules/@discordjs/voice/dist/index.mjs:2484:39)
-      at listOnTimeout (node:internal/timers:685:17)
-      at process.processTimers (node:internal/timers:618:7)
-}
-
-Node.js v24.22.3
+[+834ms] login ok as るる#0764
+[+1462ms] conn signalling -> connecting
+[+1818ms] conn connecting -> connecting
+[+1924ms] conn connecting -> connecting
+[+2031ms] conn connecting -> connecting
+[+2141ms] conn connecting -> ready
+[+2144ms] VOICE READY
+[+2144ms] conn ready -> ready
+[+3046ms] playing /tmp/speech.wav
+[+3120ms] PLAYING
+[+10617ms] PLAYBACK DONE
+[+10618ms] conn ready -> destroyed
+[+10694ms] done
+exit=0
 credit=VOICEVOX:雨晴はう
