@@ -1,6 +1,6 @@
 name: 専任エージェント生存ボード
-# 役別secret DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT / _GATEWAY をpublic repoへ登録すると有効化。
-# 10分ごとに各専任の定期報告を役別チャネルへ投稿。欠落=❌で死んでる疑いが一目で分かる。
+# 定期報告はprivate Git経由を廃止。VM timer pushへ相乗りした
+# agent-report-requests/board.txt（最新版payload）をwebhook投稿する。
 on:
   schedule:
     - cron: "*/10 * * * *"
@@ -25,32 +25,11 @@ jobs:
           fetch-depth: 1
           sparse-checkout: |
             responder/scripts/agent_report.py
-      - uses: actions/checkout@v4
-        with:
-          repository: KagirizukiR/vrc-news-discord
-          ref: main
-          fetch-depth: 1
-          sparse-checkout: |
-            news/agent_report
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          path: data
-      - name: Post board
+            agent-report-requests/board.txt
+      - name: Post board via webhook
         env:
           DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT }}
           DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
         run: |
-          python3 - <<'PY'
-          import os,sys
-          sys.path.insert(0,'responder/scripts')
-          import agent_report,urllib.request,json
-          orig=agent_report._post
-          def post(url,content):
-           req=urllib.request.Request(url,data=json.dumps({'content':content[:1900]}).encode(),headers={'Content-Type':'application/json','User-Agent':'DiscordBot (https://github.com/KagirizukiR/vrc-responder-public, 1.0)'})
-           try:
-            with urllib.request.urlopen(req,timeout=30) as r: return r.status
-           except Exception as e:
-            body=e.read().decode(errors='replace')[:500] if hasattr(e,'read') else ''
-            print('POST_ERROR',type(e).__name__,getattr(e,'code',''),body); raise
-          agent_report._post=post
-          print(json.dumps(agent_report.post_roles('data',['snapshot','gateway']),ensure_ascii=False))
-          PY
+          python3 responder/scripts/agent_report.py --post-payload agent-report-requests/board.txt --post-roles snapshot gateway
+          python3 responder/scripts/agent_report.py --assert-payload agent-report-requests/board.txt --assert-fresh snapshot gateway
