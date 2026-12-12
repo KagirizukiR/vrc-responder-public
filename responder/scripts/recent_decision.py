@@ -357,9 +357,9 @@ def main():
   parser.add_argument("--no-side-effects", action="store_true")
   args = parser.parse_args()
   modes = tuple(m.strip() for m in args.modes.split(",")
-                if m.strip() in ("recent", "periodic", "longterm"))
+                if m.strip() in ("primary", "response", "recent", "periodic", "longterm"))
   if not modes:
-    parser.error("--modes must include recent/periodic/longterm")
+    parser.error("--modes must include primary/response/recent/periodic/longterm")
   if not args.no_side_effects:
     record_nonhuman_rejections(args.snapshot, args.ledger,
                  args.config)
@@ -380,17 +380,20 @@ def main():
     and results["recent"].get("fallback_post")
     and other_lanes_empty(
       (args.periodic_output, args.longterm_output))))
-  outputs = {"recent": args.output,
+  outputs = {"primary": args.output, "response": args.output,
+             "recent": args.output,
              "periodic": args.periodic_output,
              "longterm": args.longterm_output}
   for mode in modes:
     output = outputs[mode]
-    write_decision(output, decision_record(
+    record = decision_record(
       args.snapshot, results[mode],
       fallback_allowed=(mode == "recent" and all_fallback
                and not any_candidate),
       dengon_due=(broadcast_due if mode == "recent"
-            else None)))
+            else None))
+    record["selection_mode"] = mode
+    write_decision(output, record)
   if "recent" in results and not args.no_side_effects:
     # quiet検出を感情へ反映(private側のみ。public shellには
     # free_willが無くskipされ、decision.jsonのquietフラグだけ運ばれる)。
