@@ -1,0 +1,51 @@
+name: 音声依存cache計測
+on:
+  push:
+    branches: [main]
+    paths: ["voice-requests/cache-bench.txt"]
+permissions:
+  contents: write
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            voice-node
+            voice-requests
+      - name: cache復元計測
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            voice-node/node_modules
+            ~/.cache/voice-apt-debs
+          key: voice-deps-${{ runner.os }}-${{ hashFiles('voice-node/package-lock.json') }}-v1
+      - name: 復元後検証+dpkg計測
+        env:
+          CACHE_HIT: ${{ steps.deps-cache.outputs.cache-hit }}
+        run: |
+          T0=$(date +%s.%N)
+          echo "cache_hit=$CACHE_HIT" | tee /tmp/bench.txt
+          du -sh voice-node/node_modules ~/.cache/voice-apt-debs 2>/dev/null | tee -a /tmp/bench.txt
+          sudo dpkg -i ~/.cache/voice-apt-debs/*.deb > /dev/null 2>&1 && echo "dpkg=ok" >> /tmp/bench.txt || echo "dpkg=fail" >> /tmp/bench.txt
+          espeak-ng -v ja -s 130 -w /tmp/speech.wav "こんにちは。るるだよ。" && echo "espeak=ok" >> /tmp/bench.txt
+          command -v ffmpeg >> /tmp/bench.txt || echo "ffmpeg=missing" >> /tmp/bench.txt
+          (cd voice-node && node -e "const v=require('@discordjs/voice');const d=require('discord.js');console.log('imports=ok')") >> /tmp/bench.txt 2>&1
+          T1=$(date +%s.%N)
+          echo "verify_sec=$(echo "$T1 $T0" | awk '{printf "%.2f", $1-$2}')" >> /tmp/bench.txt
+          cat /tmp/bench.txt
+      - name: 結果書き戻し
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          cp /tmp/bench.txt voice-requests/cache-bench-result.txt 2>/dev/null || echo "no bench" > voice-requests/cache-bench-result.txt
+          git add voice-requests/cache-bench-result.txt
+          git commit -m "cache計測結果 [skip ci]" || exit 0
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then break; fi
+            git pull --rebase origin main || true
+          done
