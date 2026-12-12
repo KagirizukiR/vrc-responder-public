@@ -1,0 +1,53 @@
+name: るる音声ノード実証
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "voice-requests/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-node
+  cancel-in-progress: false
+
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            voice-node
+            voice-requests
+
+      - name: UDP送信可否テスト
+        run: |
+          python3 - <<'PY'
+          import socket, struct, time
+          # DNS over UDP to 8.8.8.8:53
+          q = struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"\x07example\x03com\x00" + struct.pack(">HH", 1, 1)
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5)
+          t = time.time(); s.sendto(q, ("8.8.8.8", 53)); data, addr = s.recvfrom(512)
+          print(f"UDP DNS ok: {len(data)} bytes from {addr} in {(time.time()-t)*1000:.0f}ms")
+          PY
+
+      - name: 音声合成(espeak-ng)と依存導入
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng > /dev/null
+          espeak-ng -v ja -s 130 -w /tmp/speech.wav "こんにちは。るるだよ。聞こえてるかな。"
+          ls -l /tmp/speech.wav
+          cd voice-node
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund discord.js @discordjs/voice @snazzah/davey libsodium-wrappers opusscript prism-media ffmpeg-static
+
+      - name: VC join+発話
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          RURU_VOICE_GUILD_ID: "1449169220716855502"
+          RURU_VOICE_CHANNEL_ID: "1449169222050648169"
+        run: cd voice-node && node speak.mjs /tmp/speech.wav
