@@ -4,4 +4,5 @@
 [+5891ms] utterance 1 kind=human
 [+9307ms] utterance 2 kind=human
 [+17446ms] utterance 3 kind=human
-enc_bytes=1600 utterances=3 partial=true flushes=3 first_flush_sec=10.0 elapsed_sec=24.0
+[+64545ms] {"listening":true,"channel_id":"1449169222050648169","seconds":60,"utterances":3,"skipped_bot":2,"early_exit_empty":false,"eligible_present":3}
+enc_bytes=1600 utterances=3 partial=false flushes=4 first_flush_sec=10.0 elapsed_sec=68.4
