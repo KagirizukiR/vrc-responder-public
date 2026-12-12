@@ -41,7 +41,7 @@ jobs:
           SNAPSHOT=$(ls responder/inbox/snapshot-*.json | tail -n 1)
           echo "snapshot: $SNAPSHOT"
           mkdir -p $(dirname responder/response/decision.json)
-          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes recent --output responder/response/decision.json --no-side-effects
+          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes response --output responder/response/decision.json --no-side-effects
       - name: Commit response snapshot and decision
         working-directory: data
         run: |
