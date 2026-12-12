@@ -31,7 +31,7 @@ voluntary_action=_load_sibling("voluntary_action")
 phase_timing=_load_sibling("phase_timing")
 third_structure=_load_sibling("third_structure")
 
-DEFAULT_LIMITS={"recent_window_hours":3,"recent_max_simultaneous_replies":3,"recent_max_posts_per_hour":50,"periodic_max_posts_per_hour":20,"longterm_band_edges_hours":[168,720,2160,4320,8760,26280,43800,87600],"recent_post_max_per_hour":50,"periodic_longterm_max_per_hour":40,"interval_seconds":0,"combined_max_posts_per_hour":50,"cooldown_minutes":0,"periodic_min_age_hours":3,"periodic_band_edges_hours":[3,6,12,24,72,168],"random_probability":1.0,"max_consecutive_text_replies":2}
+DEFAULT_LIMITS={"recent_window_hours":3,"recent_max_simultaneous_replies":3,"recent_max_posts_per_hour":280,"periodic_max_posts_per_hour":50,"longterm_max_posts_per_hour":50,"most_recent_primary_max_per_hour":100,"most_recent_fallback_max_per_hour":50,"recent_primary_max_per_hour":80,"recent_fallback_max_per_hour":50,"longterm_band_edges_hours":[168,720,2160,4320,8760,26280,43800,87600],"recent_post_max_per_hour":280,"periodic_longterm_max_per_hour":100,"interval_seconds":0,"combined_max_posts_per_hour":380,"cooldown_minutes":0,"periodic_min_age_hours":3,"periodic_band_edges_hours":[3,6,12,24,72,168],"random_probability":1.0,"max_consecutive_text_replies":2}
 
 STAGE_BOUNDARIES_HOURS = [3, 6, 12, 24, 72, 168]
 
@@ -879,7 +879,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
         if str(msg.get("id")) not in kinds
         and not msg.get("consecutive_blocked")
     ]
-    if selection_mode in ("periodic", "longterm"):
+    if selection_mode in ("periodic", "longterm", "response"):
         pool = []
     else:
         # 最直近(5分以内)+直近(5分-3h)全量。帯分けはランダム
@@ -1012,11 +1012,20 @@ def decide(snapshot, ledger, config, now, rng, probability,
     if not candidates:
         return result("none", "no_candidates")
 
-    if selection_mode not in ("periodic", "longterm"):
+    if selection_mode in ("all", "primary", "response"):
         # 応答はランダム選出せずそのまま通過し、応答3レーンへ
         # 1つずつ配る（伝言/任意行動を先頭に既存順を維持）。
+        # 復活候補(返信済/却下済ml-crewの再投入)が最古順で
+        # 全レーンを塞ぎ新規メンションが飢餓した(2026-12-13
+        # 01:34/01:38実測)。未処理を先に、復活分は後回し。
+        _done = ({str(x) for x in
+                  (ledger or {}).get("replied_message_ids") or []}
+                 | {str(x) for x in
+                    (ledger or {}).get("rejected_message_ids")
+                    or []})
         _resp_key = lambda p: (
             str(p[1].get("id")) != str(preferred_target_id or ""),
+            str(p[1].get("id")) in _done,
             p[0], str(p[1].get("id")))
         dengons = sorted(
             ((ts, msg) for ts, msg in candidates
@@ -1104,25 +1113,20 @@ def decide(snapshot, ledger, config, now, rng, probability,
                     (first.get("transfer") or {}).get(
                         "suppress_forward_fallback")))
 
+    if selection_mode == "response":
+        return result("none", "no_candidates", component="response")
     if not random_candidates:
         return result("none", "no_candidates")
     if cooldown_active:
         return result("none", "cooldown")
     b2caps = cap_accounting.cap_status_b2(ledger, now, limits, _internal_ids)
-    pl_room = min(
-        b2caps["periodic_longterm_cap"]
-        - b2caps["periodic_longterm"],
-        b2caps["combined_cap"] - b2caps["combined"])
+    pl_room = b2caps["periodic_longterm_room"]
     if b2caps["longterm_blocked"] and selection_mode == "longterm":
         return result("none", "hourly_cap", component="longterm")
-    if cap_counts["total"] >= limits["combined_max_posts_per_hour"]:
-        return result("none", "hourly_cap")
+    # 合算安全capで最直近を止めない。レーン別roomで判定する。
 
     if pool and not b2caps["recent_blocked"]:
-        count = min(
-            lanes,
-            b2caps["recent_post_cap"] - b2caps["recent_post"],
-            b2caps["combined_cap"] - b2caps["combined"])
+        count = min(lanes, b2caps["recent_room"])
         if count <= 0:
             return result("none", "hourly_cap", component="recent",
                           stage_hours=recent_window)
@@ -1166,7 +1170,7 @@ def decide(snapshot, ledger, config, now, rng, probability,
             return result("none", "random_gate",
                           component=component, stage_hours=edge)
         # DBS worker pool: 定期1/長期1（応答3/直近各3と分離）。
-        count = min(1, pl_room)
+        count = min(1, b2caps[component + "_room"])
         if count <= 0:
             return result("none", "hourly_cap",
                           component=component, stage_hours=edge)
@@ -1277,10 +1281,10 @@ def main():
     parser.add_argument("--random-probability", type=float, default=None)
     parser.add_argument(
         "--selection-mode",
-        choices=("all", "recent", "periodic", "longterm"),
+        choices=("all", "primary", "response", "recent", "periodic", "longterm"),
         default="all",
-        help="recent = response triggers + recent window pool "
-             "only; periodic = periodic age bands only (youngest "
+        help="primary = response + recent; response = "
+             "response only; recent = recent pool only; periodic = periodic age bands only (youngest "
              "non-empty age band from periodic_band_edges_hours, "
              "oldest first within the band; no response/recent); "
              "longterm = 1-week-plus stages only")
