@@ -1,0 +1,104 @@
+name: るる発話キュー
+on:
+  push:
+    branches: [main]
+    paths: ["voice-requests/queue/*.txt"]
+  workflow_dispatch:
+permissions: {contents: write}
+# voice-nodeと同一groupで直列化。台帳未記録分だけseq順に再生し二重再生しない。
+concurrency: {group: voice-node, cancel-in-progress: false}
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            voice-node
+            voice-requests
+      - name: pending選択
+        id: pending
+        run: |
+          python3 - <<'PY'
+          import json,os
+          led={}
+          try: led=json.load(open('voice-requests/ledger.json')).get('results',{})
+          except Exception: pass
+          pend=[n[:-4] for n in sorted(os.listdir('voice-requests/queue'))
+                if n.endswith('.txt') and n[:-4] not in led]
+          open('/tmp/pending.txt','w').write('\n'.join(pend))
+          print('pending',pend)
+          PY
+      - name: node_modules cache
+        if: hashFiles('/tmp/pending.txt') != ''
+        uses: actions/cache@v4
+        with:
+          path: voice-node/node_modules
+          key: voice-node-npm-${{ hashFiles('voice-node/package-lock.json') }}
+      - name: VOICEVOX cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/voicevox
+          key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v4
+      - name: 合成+順次再生
+        env:
+          RURU_TTS_STYLE_ID: "10"
+          DISCORD_BOT_TOKEN: "${{ secrets.DISCORD_BOT_TOKEN }}"
+          RURU_VOICE_GUILD_ID: "1449169220716855502"
+          RURU_VOICE_CHANNEL_ID: "1449169222050648169"
+        run: |
+          set -x
+          if [ ! -s /tmp/pending.txt ]; then echo "nothing" | tee /tmp/voice.log; exit 0; fi
+          if [ ! -d voice-node/node_modules ]; then (cd voice-node && npm ci --no-audit --no-fund); fi
+          WAVS=""
+          while read -r id; do
+            PYTHONPATH=/tmp/voicevox/pylib python3 voice-node/tts.py \
+              /tmp/voicevox/runtime "voice-requests/queue/$id.txt" "/tmp/$id.wav"
+            WAVS="$WAVS /tmp/$id.wav"
+          done < /tmp/pending.txt
+          set -o pipefail
+          (cd voice-node && node speak.mjs $WAVS) 2>&1 | tee /tmp/voice.log
+      - name: 台帳書き戻し
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json,os,re,time
+          log=open('/tmp/voice.log').read() if os.path.exists('/tmp/voice.log') else ''
+          pend=open('/tmp/pending.txt').read().split() if os.path.exists('/tmp/pending.txt') else []
+          played=re.findall(r'playing /tmp/([\w-]+)\.wav',log)
+          done=log.count('PLAYBACK DONE')
+          led={"results":{}}
+          try: led=json.load(open('voice-requests/ledger.json'))
+          except Exception: pass
+          res=led.setdefault('results',{})
+          ready='VOICE READY' in log
+          for i,rid in enumerate(pend):
+              if rid in played and played.index(rid) < done:
+                  res[rid]={"ok":True,"order":played.index(rid)+1,"at":int(time.time())}
+              elif ready:
+                  res[rid]={"ok":False,"error":"not_played_after_ready","at":int(time.time())}
+          json.dump(led,open('/tmp/ledger.json','w'),ensure_ascii=False)
+          open('/tmp/result.txt','w').write(log+"\ncredit=VOICEVOX:雨晴はう\n")
+          print('ledger',res)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            python3 - <<'PY'
+          import json
+          new=json.load(open('/tmp/ledger.json')).get('results',{})
+          try: cur=json.load(open('voice-requests/ledger.json'))
+          except Exception: cur={"results":{}}
+          cur.setdefault('results',{}).update(new)
+          json.dump(cur,open('voice-requests/ledger.json','w'),ensure_ascii=False)
+          PY
+            cp /tmp/result.txt voice-requests/queue-result.txt
+            git add voice-requests/ledger.json voice-requests/queue-result.txt
+            git commit -q -m "発話キュー台帳 [skip ci]" || exit 0
+            if git push -q origin HEAD:main; then exit 0; fi
+            sleep 3
+          done
+          exit 1
