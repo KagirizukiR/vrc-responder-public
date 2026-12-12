@@ -68,6 +68,23 @@ def is_ml_crew_message(message, ml_crew_role_id=None):
   return bool(msg.get("author_bot")) and not msg.get("webhook_id") \
     and has_role(msg, ml_crew_role_id, "author_has_ml_crew_role")
 
+def mention_window_open(now):
+  # 人間向けメンション窓 09:00-21:00 JST。媒体船員は例外で24時間可。
+  try: hour=now.hour
+  except AttributeError: hour=int(now)
+  return 9<=hour<21
+def is_ml_crew_member(member,ml_crew_role_id=None):
+  # ロール照合のみ。名前・author名では判定しない。
+  roles=(member or {}).get("roles") if isinstance(member,dict) else None
+  return bool(ml_crew_role_id) and str(ml_crew_role_id) in {str(r) for r in roles or []}
+def mention_allowed_for_member(now,member,ml_crew_role_id=None):
+  return mention_window_open(now) or is_ml_crew_member(member,ml_crew_role_id)
+def allowed_mention_user_ids(content,guild_members,ml_crew_role_id=None,now=None):
+  ids=list(dict.fromkeys(re.findall(r"<@!?(\d+)>",content or "")))
+  if now is None or mention_window_open(now):return ids
+  members=guild_members or {}
+  return [i for i in ids if is_ml_crew_member(members.get(i),ml_crew_role_id)]
+
 def is_participant_message(message, bot_application_id="",
                            ml_crew_role_id=None):
   # 抽出対象は「人間と@機械学習媒体船員のみ」。るる自身/webhook除外。

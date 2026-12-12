@@ -13,6 +13,7 @@ API_BASE = "https://discord.com/api/v10"
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import cap_accounting  # noqa: E402  (shared with select_target.py)
+import components  # noqa: E402
 import third_structure  # noqa: E402
 # egressはprivate側のみ: 静的importせず機械層pathから動的load
 import importlib.util as _ilu
@@ -127,9 +128,20 @@ def send_typing(token, channel_id, lane="primary"):
       resp.read()
   except Exception:
     pass  # typing failure never blocks posting
+def post_mention_user_ids(content,config,now):
+  # 投稿メンション: 人間09-21、媒体船員（ロール照合のみ）24時間。
+  jst=now.astimezone(timezone(timedelta(hours=9)))
+  if components.mention_window_open(jst):return None
+  members={}
+  import glob as _glob
+  for path in sorted(_glob.glob(os.path.join(DATA,"inbox","snapshot-*.json")),key=os.path.getmtime,reverse=True)[:3]:
+    data=load_json(path,{})
+    if data.get("guild_members"):members=data["guild_members"];break
+  role=str(((config or {}).get("ml_crew_role") or {}).get("id") or "")
+  return components.allowed_mention_user_ids(content,members,role,now=jst)
 def send_message(token, channel_id, content, target_id=None,
         guild_id=None, nonce_key=None, lane="primary",
-        mention_allowed=False):
+        mention_allowed=False, mention_user_ids=None):
   egress_gateway.validate(content,channel_id,"discord",lane=lane)
   send_typing(token, channel_id, lane=lane)
   url = f"{API_BASE}/channels/{channel_id}/messages"
@@ -137,8 +149,10 @@ def send_message(token, channel_id, content, target_id=None,
     "content": content,
     # 通常返信はメンション返しなし。VC挨拶・投稿フォールバック等、
     # itemで明示許可された経路だけメンション可。
-    "allowed_mentions": {"parse": ["users"] if mention_allowed else [],
-                         "replied_user": False},
+    "allowed_mentions": ({"users": [str(i) for i in mention_user_ids],
+                         "replied_user": False} if mention_user_ids is not None
+                        else {"parse": ["users"] if mention_allowed else [],
+                         "replied_user": False}),
   }
   if nonce_key:
     payload["nonce"] = hashlib.sha256(
@@ -923,8 +937,9 @@ def _main_locked():
         posted_channel = forward_to
         fallback = "forwarded_reply"
       elif kind == "transfer" or component == "post":
+        _mids=post_mention_user_ids(content,config,now) if component=="post" and item.get("exempt_kind")!="vc_greeting" else None
         bot_message_id = send_message(
-          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=(bool(item.get("mention_allowed")) or component == "post") and (item.get("exempt_kind") == "vc_greeting" or component != "post" or 9 <= now.astimezone(timezone(timedelta(hours=9))).hour < 21))
+          token, channel_id, content, nonce_key=key, lane=item.get("lane") or "primary", mention_allowed=(bool(item.get("mention_allowed")) or component == "post") and (item.get("exempt_kind") == "vc_greeting" or component != "post" or bool(_mids) or _mids is None), mention_user_ids=_mids)
       else:
         try:
           bot_message_id = send_reply(
