@@ -369,6 +369,10 @@ def participant_candidate_message(message, bot_id="", excluded=(),
     if isinstance(msg.get("member"), dict) or \
         "author_roles" in msg:
       return participant_role_ok(msg, required, ml_crew)
+    # snapshot正規化はFalse flagを落とすため、flag欠落=ロール
+    # 不明/無し。取得側だけ候補に数えると帰還が止まり定期・
+    # 長期が飢餓する(2026-12-12実測)。選出側と一致させる。
+    return False
   return True
 
 def random_candidate_message(message, bot_id="", excluded=(),
@@ -530,7 +534,7 @@ def post_destination(channel_id, config, component=None, api_label=None,
                      spontaneous_post=False):
   """投稿フォールバック宛先はざつだん！固定。VC挨拶と、寂しい高による
   自発投稿(フォールバックではない)は指定宛先のまま。"""
-  if exempt_kind == "vc_greeting" or spontaneous_post:
+  if exempt_kind in ("vc_greeting","heart") or spontaneous_post:
     return str(channel_id or "")
   if component == "post" or api_label == "投稿" or str(
       target_id or "").startswith("post-"):
@@ -563,6 +567,38 @@ def channel_kind(message, config_by_id):
   return "voice" if str(configured.get("kind") or "text") == "voice" \
     else "text"
 
+def trailing_bot_count(messages, bot_id, ignore_ids=(), now=None):
+  """newest-firstの末尾bot連投数。24h以上の休眠gapで連投は切れる。
+
+  休眠明け1件目(定期)の直後に旧連投を合算すると、同時選出された
+  長期が連続制限でdefer→退役し宛先が再び24h塞がる(2026-12-12
+  18:25 りある部: 定期投稿12秒後の長期がdeferred_consecutive)。
+  gap以後の連投だけ数え、制限2件・capは維持する。"""
+  ignore = {str(x) for x in ignore_ids or ()}
+  trailing, newer_ts, latest_ts = 0, None, None
+  for msg in messages or []:
+    if _message_id(msg) in ignore:
+      continue
+    author = str(msg.get("author_id")
+                 or _dict(msg.get("author")).get("id") or "")
+    if not bot_id or author != str(bot_id):
+      break
+    try:
+      ts = parse_ts(msg["timestamp"])
+    except (KeyError, TypeError, ValueError):
+      ts = None
+    if ts and newer_ts and (newer_ts - ts).total_seconds() >= 24 * 3600:
+      break
+    trailing += 1
+    if latest_ts is None:
+      latest_ts = ts
+    if ts:
+      newer_ts = ts
+  if now is not None and latest_ts is not None and (
+      parse_ts(now) - latest_ts).total_seconds() >= 24 * 3600:
+    return 0
+  return trailing
+
 def consecutive_channel_states(snapshot, config, limits, now, bot_id,
                ignore_message_ids=None):
   config = config or {}
@@ -594,12 +630,8 @@ def consecutive_channel_states(snapshot, config, limits, now, bot_id,
   states = {}
   for channel_id, pairs in grouped.items():
     pairs.sort(key=lambda pair: (pair[0], _message_id(pair[1])))
-    trailing = 0
-    for _ts, msg in reversed(pairs):
-      if bot_id and str(msg.get("author_id") or "") == str(bot_id):
-        trailing += 1
-      else:
-        break
+    trailing = trailing_bot_count(
+      [msg for _ts, msg in reversed(pairs)], bot_id, now=now)
     latest = pairs[-1][1]
     kind = channel_kind(latest, config_by_id)
     # 幻覚確率アトリエ等config consecutive_exempt channelは
@@ -654,6 +686,11 @@ def pool_for_packet(x):
   フォールバックDBSへ、直近はプライマリ/フォールバックへ。
   定期/長期/応答は各専用。対象がある時だけwake（queue空は無言）。"""
   x = _dict(x)
+  # lane自体が最直近pool名ならそのまま(最直近fallbackを
+  # primaryへ読み替えない)。旧lane=fallback+最直近も互換。
+  if x.get("lane") in ("most_recent_primary",
+                       "most_recent_fallback"):
+    return x["lane"]
   labels = [x.get("api_label")] + [
       _dict(t).get("api_label") for t in x.get("targets") or []] + [
       _dict(t).get("api_label") for t in x.get("packets") or []]

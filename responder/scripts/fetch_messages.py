@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -140,6 +141,25 @@ def _random_candidate(raw, bot_id, excluded, config):
     import components
     return components.random_candidate_message(
         raw, bot_id, excluded, config)
+
+def archive_terminal_ids(data_dir, ledger=None, re_replyable=None):
+    """failed/posted archiveは台帳欠落でも終端証拠。選出側
+    (select_target._ledger_excluded)と除外集合を一致させないと、
+    取得側だけ終端対象を候補に数えて帰還が止まり定期・長期が
+    飢餓する(2026-12-12実測: failed archive 2件が定期候補扱い)。"""
+    out = set()
+    for dirname in ("failed", "posted"):
+        try:
+            names = os.listdir(os.path.join(data_dir, dirname))
+        except OSError:
+            continue
+        for name in names:
+            match = re.match(
+                r"(?:reply|reaction|transfer)-(\d+)\.json$", name)
+            if match and not (re_replyable and re_replyable(
+                    ledger, match.group(1))):
+                out.add(match.group(1))
+    return out
 
 def _dest_id(entry, by_id):
     home = str((entry.get("thread") or {}).get("parent_id")
@@ -980,6 +1000,8 @@ def main():
         sys.path.insert(0, HERE)
         import third_structure
         _excluded = third_structure.ledger_excluded_ids_b2(_ledger)
+        _excluded |= archive_terminal_ids(
+            DATA, _ledger, third_structure.re_replyable)
         # snapshot内るる返信は実投稿証拠。台帳欠落分も帰還判定で
         # 候補に数えない(再返信可タグは許可)。
         for _raw_list, _exc, _cached in fetched.values():
