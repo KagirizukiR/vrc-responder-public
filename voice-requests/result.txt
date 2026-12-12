@@ -1,12 +1,10 @@
-speak_start_epoch=1797044270.461660679
-deps_start_epoch=1797044258.035610385
-deps_end_epoch=1797044270.440488469
-[+6238ms] login ok as るる#0764
-(node:2742) DeprecationWarning: The ready event has been renamed to clientReady to distinguish it from the gateway READY event and will only emit under that name in v15. Please use clientReady instead.
-(Use `node --trace-deprecation ...` to show where the warning was created)
-[+6830ms] conn signalling -> connecting
-[+7385ms] conn connecting -> connecting
-[+7563ms] conn connecting -> signalling
+voicevox_setup_sec=5 cache_hit=
+182M	/tmp/voicevox
+npm_exit=0 total_setup_sec=7
+tts load_ms=662 style_id=10 chars=38
+tts synth_ms=2080 wav_bytes=331820 credit=VOICEVOX:雨晴はう
+tts_wall_sec=2
+[+1173ms] login ok as るる#0764
 node:events:1036
       reject(new AbortError(undefined, { cause: signal?.reason }));
              ^
@@ -31,4 +29,4 @@ AbortError: The operation was aborted
 }
 
 Node.js v24.22.3
-exit=1
+credit=VOICEVOX:雨晴はう
