@@ -11,12 +11,15 @@ const log = (m) => console.log(`[+${Date.now() - t0}ms] ${m}`);
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
 await client.login(process.env.DISCORD_BOT_TOKEN);
+await new Promise((r) => client.once("ready", r));
 log(`login ok as ${client.user.tag}`);
-const guild = await client.guilds.fetch(GUILD);
+const guild = client.guilds.cache.get(GUILD) ?? await client.guilds.fetch(GUILD);
 const conn = joinVoiceChannel({ channelId: CHANNEL, guildId: GUILD,
   adapterCreator: guild.voiceAdapterCreator, selfDeaf: true, selfMute: false });
 conn.on("stateChange", (o, n) => log(`conn ${o.status} -> ${n.status}`));
-await entersState(conn, VoiceConnectionStatus.Ready, 30_000);
+conn.on("debug", (m) => log(`debug ${m}`));
+conn.on("error", (e) => log(`conn error ${e.message}`));
+await entersState(conn, VoiceConnectionStatus.Ready, 60_000);
 log("VOICE READY (UDP discovery + encryption handshake ok)");
 const player = createAudioPlayer();
 player.on("stateChange", (o, n) => log(`player ${o.status} -> ${n.status}`));
