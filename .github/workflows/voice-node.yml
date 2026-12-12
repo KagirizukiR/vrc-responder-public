@@ -40,11 +40,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/voicevox
-          key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v2
+          key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v3
 
       - name: VOICEVOX取得(cache miss時)+npm並行導入
         run: |
           set -e
+          echo setup_start > /tmp/setup.log
           T0=$(date +%s)
           if [ "${{ steps.npm-cache.outputs.cache-hit }}" = "true" ]; then
             echo 0 > /tmp/npm.exit; echo cached > /tmp/npm.log; NPM_PID=""
@@ -61,12 +62,13 @@ jobs:
               https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.17.0/0.vvm &
             curl -fsSL https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.17.3/voicevox_onnxruntime-linux-x64-1.17.3.tgz \
               | tar xz &
-            curl -fsSL https://downloads.sourceforge.net/open-jtalk/open_jtalk_dic_utf_8-1.11.tar.gz \
+            curl -fsSL https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz \
               | tar xz -C dict --strip-components=1 &
             pip install -q --target /tmp/voicevox/pylib \
               https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl &
             wait
             cd "$GITHUB_WORKSPACE"
+            ls -R /tmp/voicevox/runtime >> /tmp/setup.log 2>&1 || true
             test -s /tmp/voicevox/runtime/models/0.vvm
             test -s /tmp/voicevox/runtime/dict/sys.dic
             find /tmp/voicevox/runtime -name "libvoicevox_onnxruntime.so*" | grep .
