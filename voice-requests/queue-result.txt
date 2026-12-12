@@ -1,0 +1,20 @@
++ cd voice-node
++ node speak.mjs /tmp/000001-26afdde7.wav /tmp/000002-5e55558e.wav
+[+702ms] login ok as るる#0764
+[+1358ms] conn signalling -> connecting
+[+1677ms] conn connecting -> connecting
+[+1778ms] conn connecting -> connecting
+[+1877ms] conn connecting -> connecting
+[+1981ms] conn connecting -> ready
+[+1982ms] VOICE READY
+[+1982ms] conn ready -> ready
+[+2083ms] playing /tmp/000001-26afdde7.wav
+[+2135ms] PLAYING
+[+5792ms] PLAYBACK DONE
+[+5892ms] playing /tmp/000002-5e55558e.wav
+[+5939ms] PLAYING
+[+10576ms] PLAYBACK DONE
+[+10577ms] conn ready -> destroyed
+[+10661ms] done
+
+credit=VOICEVOX:雨晴はう
