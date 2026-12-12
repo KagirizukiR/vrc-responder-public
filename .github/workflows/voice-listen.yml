@@ -32,52 +32,61 @@ jobs:
         with:
           path: /tmp/sensevoice
           key: stt-sensevoice-int8-2024-07-17-v1
-      - name: 依存導入
+      - name: pip cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: voice-pip-sherpa-onnx-2.0.4
+      - name: 依存導入（並行）
         run: |
           set -e
-          [ "${{ steps.npm-cache.outputs.cache-hit }}" = "true" ] || (cd voice-node && npm ci --no-audit --no-fund)
-          pip install -q "sherpa-onnx==2.0.4"
+          if [ "${{ steps.npm-cache.outputs.cache-hit }}" != "true" ]; then
+            (cd voice-node && npm ci --no-audit --no-fund) & NPM_PID=$!
+          fi
+          pip install -q "sherpa-onnx==2.0.4" & PIP_PID=$!
           if [ "${{ steps.stt-cache.outputs.cache-hit }}" != "true" ]; then
             mkdir -p /tmp/sensevoice
             curl -fsSL -o /tmp/model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2
             tar xjf /tmp/model.tar.bz2 -C /tmp
             cp /tmp/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/model.int8.onnx /tmp/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/tokens.txt /tmp/sensevoice/
           fi
+          [ -z "${NPM_PID:-}" ] || wait $NPM_PID
+          wait $PIP_PID
           echo "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51  /tmp/sensevoice/model.int8.onnx" | sha256sum -c -
-      - name: VC聴取
+      # 聴取と並行に常駐STT worker×2で文字起こしし、flush間隔で累積暗号文を
+      # pushする。listen.txtは「窓秒 [flush秒]」（既定flush=30）。
+      # 最初の発話は窓終了を待たず、確定+STT+最大flush秒で届く。
+      - name: VC聴取+ストリーミング文字起こし回収
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           RURU_VOICE_GUILD_ID: "1449169220716855502"
           RURU_VOICE_CHANNEL_ID: "1449169222050648169"
           RURU_ML_CREW_ROLE_ID: "1580518781380333598"
         run: |
-          SECONDS_REQ=$(tr -dc '0-9' < voice-requests/listen.txt); SECONDS_REQ=${SECONDS_REQ:-240}
+          set -e
+          read -r SECONDS_REQ FLUSH_SEC < voice-requests/listen.txt || true
+          SECONDS_REQ=$(echo "${SECONDS_REQ:-}" | tr -dc '0-9'); SECONDS_REQ=${SECONDS_REQ:-240}
+          FLUSH_SEC=$(echo "${FLUSH_SEC:-}" | tr -dc '0-9'); FLUSH_SEC=${FLUSH_SEC:-10}
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           mkdir -p /tmp/voice_inbox
-          cd voice-node && node listen.mjs /tmp/voice_inbox "$SECONDS_REQ" | tee /tmp/listen.log
-      - name: 文字起こし+暗号化回収
+          rm -f /tmp/listen.done
+          (cd voice-node && node listen.mjs /tmp/voice_inbox "$SECONDS_REQ") > /tmp/listen.log 2>&1 &
+          LISTEN_PID=$!
+          python3 voice-node/collect.py --inbox /tmp/voice_inbox \
+            --cert voice-node/listen-cert.pem --done-file /tmp/listen.done \
+            --flush-sec "$FLUSH_SEC" --workers 2 --threads 2 \
+            --listen-log /tmp/listen.log --push &
+          COLLECT_PID=$!
+          LISTEN_RC=0; wait $LISTEN_PID || LISTEN_RC=$?
+          touch /tmp/listen.done
+          wait $COLLECT_PID
+          cat /tmp/listen.log
+          exit $LISTEN_RC
+      - name: 結果を書き戻す(暗号文のみ・最終確認)
         if: always()
         run: |
-          python3 - <<'PY'
-          import glob,json,os,subprocess
-          out=[]
-          for meta_path in sorted(glob.glob('/tmp/voice_inbox/*.json')):
-              meta=json.load(open(meta_path))
-              r=subprocess.run(['python3','voice-node/stt.py','/tmp',meta['wav']],
-                  env={**os.environ,'RURU_STT_MODEL':'/tmp/sensevoice','RURU_STT_THREADS':'2'},
-                  capture_output=True,text=True)
-              os.remove(meta['wav']); os.remove(meta_path)
-              if r.returncode: out.append({**meta,'error':(r.stderr or r.stdout)[-300:]}); continue
-              res=json.loads(r.stdout.strip().splitlines()[-1])
-              out.append({k:meta.get(k) for k in ('user_id','user_name','speaker_kind','channel_id','started_at')}|res)
-          json.dump({'utterances':out},open('/tmp/transcripts.json','w'),ensure_ascii=False)
-          print('utterances',len(out))
-          PY
-          openssl cms -encrypt -binary -in /tmp/transcripts.json -out /tmp/listen.enc -outform DER voice-node/listen-cert.pem
-          rm -f /tmp/transcripts.json
-          { cat /tmp/listen.log 2>/dev/null; echo "enc_bytes=$(stat -c%s /tmp/listen.enc)"; } > /tmp/status.txt
-      - name: 結果を書き戻す(暗号文のみ)
-        if: always()
-        run: |
+          [ -f /tmp/listen.enc ] || exit 0
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3 4 5; do
