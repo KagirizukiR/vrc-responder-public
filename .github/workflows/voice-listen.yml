@@ -4,8 +4,11 @@ on:
     branches: [main]
     paths: ["voice-requests/listen.txt"]
   workflow_dispatch:
-permissions: {contents: write}
-concurrency: {group: voice-listen, cancel-in-progress: false}
+permissions:
+  contents: write
+concurrency:
+  group: voice-listen
+  cancel-in-progress: false
 jobs:
   listen:
     runs-on: ubuntu-latest
