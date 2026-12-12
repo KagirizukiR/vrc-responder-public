@@ -722,6 +722,35 @@ def prior_channel_cache(output_dir):
                   "limit": limits.get(cid)}
             for cid, msgs in cache.items()}
 
+def merge_prior_history(fetched, channel_cache, plan, cap=1400):
+    """fresh取得channelへ前回snapshotの深掘り済み旧履歴をmergeする。
+
+    channel更新でcache再利用が外れるたび深掘り履歴が捨てられ、
+    掘削深度が毎回リセットして長期候補が消える(2026-12-13実測:
+    VC 1400件/最古11-07→800件/最古12-03へ後退し長期全滅)。
+    fresh最古より古い分だけを上限付きで引き継ぎ、深度を単調化する。
+    """
+    for entry in plan:
+        if entry.get("container") or entry.get("scope") != "reply":
+            continue
+        cid = entry["id"]
+        raw_list, exc, is_cached = fetched.get(cid, (None, 1, False))
+        prior = (channel_cache.get(cid) or {}).get("messages") or []
+        if exc is not None or is_cached or not raw_list or not prior:
+            continue
+        fresh_ids = {str(r.get("id")) for r in raw_list if r.get("id")}
+        if not fresh_ids:
+            continue
+        oldest = min(int(i) for i in fresh_ids)
+        older = [dict(m, _cached_normalized=True) for m in prior
+                 if m.get("id") and int(m["id"]) < oldest
+                 and str(m["id"]) not in fresh_ids]
+        older.sort(key=lambda m: int(m["id"]), reverse=True)
+        room = max(0, cap - len(raw_list))
+        if older and room:
+            fetched[cid] = (list(raw_list) + older[:room], None, False)
+    return fetched
+
 def channel_index(snapshot):
     """sidecar: channel別newest_id+件数だけの軽量索引（本体0.4%規模）。"""
     idx = {}
@@ -991,6 +1020,7 @@ def main():
         (entry["id"] for entry in to_fetch),
         ((raw, exc, False) for raw, exc in _parallel(
             lambda entry: fetch_plan_entry(token, entry), to_fetch)))))
+    merge_prior_history(fetched, channel_cache, plan)
     # 台帳照合1.1-1.3の除外集合を正本から機械取得し、全脱落
     # なら取得へ帰還してbeforeで探す（1.4、最大3巡）。
     try:
@@ -1070,11 +1100,14 @@ def main():
             if str(raw.get("id")) in seen_message_ids:
                 continue
             seen_message_ids.add(str(raw.get("id")))
-            msg = dict(raw) if is_cached and "author" not in raw \
+            msg = dict(raw) if (is_cached
+                                or raw.get("_cached_normalized")) \
+                and "author" not in raw \
                 else normalise(
                 raw, bot_id, notes_ref, response_cfg,
                 (config.get("required_role") or {}).get("id"),
                 (config.get("ml_crew_role") or {}).get("id"))
+            msg.pop("_cached_normalized", None)
             msg["channel_id"] = cid  # trust the plan over the payload
             msg["channel_name"] = entry["name"]
             msg["scope"] = entry["scope"]
