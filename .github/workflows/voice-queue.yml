@@ -27,7 +27,7 @@ jobs:
           except Exception: pass
           pend=[n[:-4] for n in sorted(os.listdir('voice-requests/queue'))
                 if n.endswith('.txt') and n[:-4] not in led]
-          open('/tmp/pending.txt','w').write('\n'.join(pend))
+          open('/tmp/pending.txt','w').write('\n'.join(pend)+'\n' if pend else '')
           print('pending',pend)
           PY
       - name: node_modules cache
@@ -52,7 +52,7 @@ jobs:
           if [ ! -s /tmp/pending.txt ]; then echo "nothing" | tee /tmp/voice.log; exit 0; fi
           if [ ! -d voice-node/node_modules ]; then (cd voice-node && npm ci --no-audit --no-fund); fi
           WAVS=""
-          while read -r id; do
+          while read -r id || [ -n "$id" ]; do
             PYTHONPATH=/tmp/voicevox/pylib python3 voice-node/tts.py \
               /tmp/voicevox/runtime "voice-requests/queue/$id.txt" "/tmp/$id.wav"
             WAVS="$WAVS /tmp/$id.wav"
