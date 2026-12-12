@@ -90,7 +90,70 @@ WORD_CATEGORY_MIN = 12
 # 全発言収集対象: 報告系（debug/error/management）は発言でなく報告のため除外
 OWN_TEXT_NEWS_DIRS = ("note", "fortune", "weather", "avatar", "event",
   "event_schedule", "new", "official", "sale", "society", "status",
-  "tech", "trend", "update", "world", "report")
+  "tech", "trend", "world")
+# snapshot内の他bot/報告webhook（Carl-bot・VRM/VLU/VLR等）を
+# るる発言へ混ぜない。るる名義かR/Muse製news/note/fortune/weather
+# webhookだけを自発言とする（報告系は除外）。
+_REPORT_WEBHOOK_PREFIXES = ("VRM", "VLU", "VLR")
+def _is_own_webhook(author_name):
+  name = str(author_name or "")
+  if name.startswith(("るる", "あ〜るのぶんしん")):
+    return True
+  return ("by R/Muse" in name
+      and not name.startswith(_REPORT_WEBHOOK_PREFIXES))
+# 全投稿経路・用途→必須語彙カテゴリ（単語カテゴリ不足検知の照合表）。
+# 経路名はroute_observationの経路＋fortune/dengon/news。channel_idは
+# 出所記録であり分類軸ではない（分類は単語ベース）。
+_GENERAL_REPLY_CATS = ("導入-話題拾い", "共感・寄り添い", "疑問",
+  "締め・余韻", "弱め・ぼかし")
+ROUTE_VOCAB_REQUIREMENTS = {
+  "most_recent": ("最直近返信", _GENERAL_REPLY_CATS),
+  "recent_primary": ("直近返信プライマリ", _GENERAL_REPLY_CATS),
+  "recent_fallback": ("直近返信フォールバック", _GENERAL_REPLY_CATS),
+  "periodic": ("定期返信", _GENERAL_REPLY_CATS),
+  "longterm": ("長期返信", _GENERAL_REPLY_CATS),
+  "response": ("応答返信", _GENERAL_REPLY_CATS),
+  "vc_greeting": ("VC挨拶", ("VC挨拶-参加", "VC挨拶-おかえり",
+      "VC挨拶-またね", "VC挨拶-誘い")),
+  "pin": ("ピン留め反応", (PIN_REACTION_CATEGORY,)),
+  "note": ("ノート", (PERIODIC_NOTE_CATEGORY, "ノート定期-振り返り接続",
+      "ノート不定期-導入", "ノート不定期-場面")),
+  "greeting": ("時報挨拶", ("時報-告知", "時報-時間感覚", "挨拶")),
+  "weather": ("天気", ("天気-空模様",)),
+  "fortune": ("占い・宣言", ("挨拶", "時報-告知", "締め・余韻")),
+  "dengon": ("伝言", ("伝言受付", "伝言配送")),
+  "news": ("ニュース紹介", ("ニュース-紹介", "導入-話題拾い")),
+}
+def category_coverage_diagnosis(repo, lib=None):
+  """経路・用途×必須カテゴリを機械照合し不足findingを返す。"""
+  lib = load_library(repo) if lib is None else lib
+  shortages = []
+  for route, (purpose, cats) in ROUTE_VOCAB_REQUIREMENTS.items():
+    for cat in cats:
+      count = len(lib.get(cat) or [])
+      if count < WORD_CATEGORY_MIN:
+        shortages.append({"route": route, "purpose": purpose,
+            "library_category": cat, "library_count": count,
+            "minimum": WORD_CATEGORY_MIN, "missing": cat not in lib})
+  findings = []
+  if shortages:
+    detail = {"shortages": shortages,
+        "routes_checked": len(ROUTE_VOCAB_REQUIREMENTS),
+        "route": "自走ライブラリ診断→エラー→"
+            "自走ライブラリデバッガー／直接転送 詳細→詳細"}
+    detail["transfers"] = [
+      {"component": "エラー・プッシュ・コンポーネント",
+       "target": "エラーモジュール-エラー・レシーブ・コンポーネント",
+       "detail": copy.deepcopy(detail)},
+      {"component": "自走ライブラリデバッガー・プッシュ・コンポーネント",
+       "target": "自走ライブラリデバッガーモジュール",
+       "detail": copy.deepcopy(detail)}]
+    findings.append({"kind": "vocabulary_category_shortage",
+        "key": "vocabulary-category-shortage:routes",
+        "title": "語彙カテゴリ不足（経路・用途照合）",
+        "detail": detail})
+  return {"routes_checked": len(ROUTE_VOCAB_REQUIREMENTS),
+      "shortages": shortages, "findings": findings}
 def word_category_diagnosis(repo, texts=None):
   """単語カテゴリ診断: 全発言の単語分類と語彙カテゴリ不足を返す。"""
   rows = texts if texts is not None else collect_own_texts(repo)
@@ -230,7 +293,8 @@ def collect_own_texts(repo, snapshot_limit=None):
       bot = str(data.get("bot_application_id") or "")
       for msg in data.get("messages") or []:
         if (bot and str(msg.get("author_id")) == bot) or \
-            msg.get("webhook_id"):
+            (msg.get("webhook_id")
+             and _is_own_webhook(msg.get("author_name"))):
           add(msg.get("timestamp"), msg.get("content"), "snapshot")
   return sorted(items.values(), key=lambda x: x["at"])
 def _suppress_phrases(exceeded, limit=8):
@@ -846,6 +910,10 @@ def audit(repo, now=None):
     soft.append("新規候補 {}件".format(len(candidates)))
   phrase_bias = phrase_bias_audit(repo)
   word_diag = _word_diag_cached(repo)
+  coverage = category_coverage_diagnosis(repo, lib)
+  if coverage["shortages"]:
+    soft.append("経路・用途カテゴリ不足: " + ",".join(sorted({
+      x["library_category"] for x in coverage["shortages"]})))
   if word_diag["shortages"]:
     soft.append("単語カテゴリ不足: " + ",".join(
       x["library_category"] for x in word_diag["shortages"]))
@@ -921,7 +989,8 @@ def audit(repo, now=None):
     "review_signature": signature,
     "phrase_bias": phrase_bias,
     "word_categories": word_diag,
-    "findings": phrase_bias["findings"],
+    "category_coverage": coverage,
+    "findings": phrase_bias["findings"] + coverage["findings"],
   }
 def _crew_names(repo):
   directory = os.path.join(repo, "responder", "permanent")
@@ -986,7 +1055,9 @@ def apply_review(repo, proposals, now=None,
         accepted.append(proposal)
       continue
     if category not in work:
-      required = {v[1] for v in WORD_CATEGORIES.values()}
+      required = {v[1] for v in WORD_CATEGORIES.values()} | {
+          c for _p, cats in ROUTE_VOCAB_REQUIREMENTS.values()
+          for c in cats}
       if action == "add" and category in required:
         work[category] = []  # 単語カテゴリ補完: 不足カテゴリ新設
       else:
@@ -1152,6 +1223,11 @@ def review_packet(repo, now=None, audit_result=None):
     cat = item["library_category"]
     if cat not in [x[0] for x in targets]:
       targets.append((cat, "単語カテゴリ不足・補完"))
+  for item in (a.get("category_coverage") or {}).get(
+      "shortages") or []:
+    cat = item["library_category"]
+    if cat not in [x[0] for x in targets]:
+      targets.append((cat, "経路・用途カテゴリ不足・補完"))
   for item in a["duplicates"] + a["broken"]:
     for cat in item.get("categories") or [item.get("category")]:
       add(cat, "重複/破損")
@@ -1215,6 +1291,11 @@ def review_packet(repo, now=None, audit_result=None):
         {k: x[k] for k in ("word_category", "library_category",
                  "library_count", "texts", "adoption_candidates")}
         for x in (a.get("word_categories") or {}).get(
+          "shortages") or []],
+      "route_category_shortages": [
+        {k: x[k] for k in ("route", "purpose", "library_category",
+                 "library_count", "minimum", "missing")}
+        for x in (a.get("category_coverage") or {}).get(
           "shortages") or []],
       "duplicates": a["duplicates"][:8],
       "broken": a["broken"][:8],
