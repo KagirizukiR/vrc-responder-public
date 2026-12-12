@@ -1,30 +1,5 @@
-[+435ms] login ok as るる#0764
-[+2092ms] VOICE READY listening
-[+7845ms] utterance 1 kind=human
-[+8878ms] utterance 2 kind=human
-[+19275ms] utterance 3 kind=human
-[+19990ms] utterance 4 kind=human
-[+30584ms] utterance 5 kind=human
-[+34869ms] utterance 6 kind=human
-[+37069ms] utterance 7 kind=human
-[+37599ms] utterance 8 kind=human
-[+42976ms] utterance 9 kind=human
-[+48756ms] utterance 10 kind=human
-[+52650ms] utterance 11 kind=human
-[+57609ms] utterance 12 kind=human
-[+61682ms] utterance 13 kind=human
-[+62690ms] utterance 14 kind=human
-[+64310ms] utterance 15 kind=human
-[+68470ms] utterance 16 kind=human
-[+69511ms] utterance 17 kind=human
-[+71169ms] utterance 18 kind=human
-[+73630ms] utterance 19 kind=human
-[+80368ms] utterance 20 kind=human
-[+84423ms] utterance 21 kind=human
-[+91634ms] utterance 22 kind=human
-[+95189ms] utterance 23 kind=human
-[+96690ms] utterance 24 kind=human
-[+98291ms] utterance 25 kind=human
-[+102069ms] utterance 26 kind=human
-[+124092ms] {"listening":true,"channel_id":"1449169222050648169","seconds":120,"utterances":26,"skipped_bot":1}
-enc_bytes=10496
+[+947ms] login ok as るる#0764
+[+2526ms] VOICE READY listening
+[+2526ms] eligible_present=3
+[+5891ms] utterance 1 kind=human
+enc_bytes=912 utterances=1 partial=true flushes=1 first_flush_sec=10.0 elapsed_sec=10.0
