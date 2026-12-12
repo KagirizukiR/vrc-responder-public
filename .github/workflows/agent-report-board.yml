@@ -38,4 +38,19 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT }}
           DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
-        run: python3 responder/scripts/agent_report.py --repo data --post-roles snapshot gateway
+        run: |
+          python3 - <<'PY'
+          import os,sys
+          sys.path.insert(0,'responder/scripts')
+          import agent_report,urllib.request,json
+          orig=agent_report._post
+          def post(url,content):
+           req=urllib.request.Request(url,data=json.dumps({'content':content[:1900]}).encode(),headers={'Content-Type':'application/json','User-Agent':'DiscordBot (https://github.com/KagirizukiR/vrc-responder-public, 1.0)'})
+           try:
+            with urllib.request.urlopen(req,timeout=30) as r: return r.status
+           except Exception as e:
+            body=e.read().decode(errors='replace')[:500] if hasattr(e,'read') else ''
+            print('POST_ERROR',type(e).__name__,getattr(e,'code',''),body); raise
+          agent_report._post=post
+          print(json.dumps(agent_report.post_roles('data',['snapshot','gateway']),ensure_ascii=False))
+          PY
