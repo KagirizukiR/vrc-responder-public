@@ -20,13 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout code (this public repo)
-        uses: actions/checkout@v4
-        with:
-          path: code
-          sparse-checkout: |
-            responder/scripts
-
       - name: Checkout private data repo
         uses: actions/checkout@v4
         with:
@@ -50,7 +43,7 @@ jobs:
             exit 0
           fi
           echo "Pending outbox files: ${FILES[*]}"
-          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/post_reply.py "${FILES[@]}"
+          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 responder/scripts/post_reply.py "${FILES[@]}"
 
       - name: Commit ledger and archive to the private repo
         if: always()

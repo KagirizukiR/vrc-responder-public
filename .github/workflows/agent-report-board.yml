@@ -8,7 +8,6 @@ on:
   push:
     paths:
       - ".github/workflows/agent-report-board.yml"
-      - "responder/scripts/agent_report.py"
       - "agent-report-requests/**"
 permissions:
   contents: read
@@ -24,12 +23,20 @@ jobs:
         with:
           fetch-depth: 1
           sparse-checkout: |
-            responder/scripts/agent_report.py
             agent-report-requests/board.txt
+      - uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder/scripts/agent_report.py
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
       - name: Post board via webhook
         env:
           DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT }}
           DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
         run: |
-          python3 responder/scripts/agent_report.py --post-payload agent-report-requests/board.txt --post-roles snapshot gateway
-          python3 responder/scripts/agent_report.py --assert-payload agent-report-requests/board.txt --assert-fresh snapshot gateway
+          python3 data/responder/scripts/agent_report.py --post-payload agent-report-requests/board.txt --post-roles snapshot gateway
+          python3 data/responder/scripts/agent_report.py --assert-payload agent-report-requests/board.txt --assert-fresh snapshot gateway

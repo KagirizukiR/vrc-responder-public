@@ -19,12 +19,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          path: code
-          sparse-checkout: |
-            responder/scripts
       - name: Checkout private data
         uses: actions/checkout@v4
         with:
@@ -41,7 +35,7 @@ jobs:
           SNAPSHOT=$(ls responder/inbox/snapshot-*.json | tail -n 1)
           echo "snapshot: $SNAPSHOT"
           mkdir -p $(dirname responder/periodic/decision.json)
-          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 ../code/responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes periodic --periodic-output responder/periodic/decision.json --no-side-effects
+          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes periodic --periodic-output responder/periodic/decision.json --no-side-effects
       - name: Commit periodic snapshot and decision
         working-directory: data
         run: |

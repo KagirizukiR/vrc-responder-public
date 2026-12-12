@@ -1,1 +1,88 @@
-None
+name: るるフォールバックworkflow
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "fetch-requests/fallback.txt"
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: responder-fallback
+  cancel-in-progress: false
+
+jobs:
+  fallback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout private data
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Fetch snapshot (fallback)
+        working-directory: data
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 responder/scripts/fetch_messages.py --suffix fallback
+      - name: Compute fallback decision
+        working-directory: data
+        run: |
+          SNAPSHOT=$(ls responder/inbox/snapshot-*-fallback.json | tail -n 1)
+          echo "snapshot: $SNAPSHOT"
+          mkdir -p $(dirname responder/recent/decision.json)
+          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes recent --output responder/recent/decision.json
+      - name: Commit fallback snapshot and decision
+        working-directory: data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          SNAPSHOT=$(ls responder/inbox/snapshot-*-fallback.json | tail -n 1)
+          ls responder/inbox/snapshot-*.json 2>/dev/null | sort | head -n -48 | xargs -r rm -f
+          # 存在しないpathのgit addはpathspec fatalでsnapshot全体を
+          # 落とす(2026-12-13 01:04 read_cursor実測)。存在する分だけ
+          # 機械的にaddし、空dir等はadd -uへ落として無視する。
+          for p in "$SNAPSHOT" responder/recent/decision.json responder/state/ledger.json responder/outbox responder/knowledge/dengon responder/state/read_cursor.json; do
+            [ -e "$p" ] && { git add "$p" 2>/dev/null || git add -u "$p" 2>/dev/null || true; } || true
+          done
+          git add -u responder/inbox
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "Responder fallback decision [skip ci]"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if git push origin HEAD:main; then break; fi
+            if [ "$attempt" = 8 ]; then echo "commit-back push failed" >&2; exit 1; fi
+            git fetch origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              rm -rf /tmp/keep && mkdir /tmp/keep
+              cp "$SNAPSHOT" /tmp/keep/ || true
+              cp responder/recent/decision.json /tmp/keep/decision.json
+              cp responder/state/read_cursor.json /tmp/keep/read_cursor.json || true
+              git reset --hard origin/main
+              mkdir -p responder/inbox $(dirname responder/recent/decision.json)
+              # 競合resetでretention削除が失われinboxが単調増加する
+              # (2026-12-12実測48->73件)。snapshot復元前に47件へ
+              # 再trimし、復元分と合わせて48件に保つ。
+              ls responder/inbox/snapshot-*.json 2>/dev/null | sort | head -n -47 | xargs -r rm -f
+              cp /tmp/keep/snapshot-*.json responder/inbox/ || true
+              cp /tmp/keep/decision.json responder/recent/decision.json
+              mkdir -p responder/state && cp /tmp/keep/read_cursor.json responder/state/read_cursor.json || true
+              git add -u responder/inbox
+              for p in "$SNAPSHOT" responder/recent/decision.json responder/state/read_cursor.json; do
+                [ -e "$p" ] && { git add "$p" 2>/dev/null || git add -u "$p" 2>/dev/null || true; } || true
+              done
+              git diff --cached --quiet || git commit -m "Responder fallback decision [skip ci]"
+            fi
+            sleep 1
+          done
