@@ -40,7 +40,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/voicevox
-          key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v3
+          key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v4
 
       - name: VOICEVOX取得(cache miss時)+npm並行導入
         run: |
@@ -58,22 +58,18 @@ jobs:
             # 同一公式release assetを直接取得する(クレジット表記で規約遵守)。
             mkdir -p /tmp/voicevox/runtime/models /tmp/voicevox/runtime/dict
             cd /tmp/voicevox/runtime
-            curl -fsSL -o models/0.vvm \
-              https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.17.0/0.vvm &
-            curl -fsSL https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.17.3/voicevox_onnxruntime-linux-x64-1.17.3.tgz \
-              | tar xz &
-            curl -fsSL https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz \
-              | tar xz -C dict --strip-components=1 &
-            pip install -q --target /tmp/voicevox/pylib \
-              https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl &
-            wait
+            echo dl_model >> /tmp/setup.log
+            curl -fsSL -o models/0.vvm https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.17.0/0.vvm
+            echo dl_ort >> /tmp/setup.log
+            curl -fsSL https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.17.3/voicevox_onnxruntime-linux-x64-1.17.3.tgz | tar xz
+            echo dl_dict >> /tmp/setup.log
+            curl -fsSL https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz | tar xz -C dict --strip-components=1
+            echo dl_wheel >> /tmp/setup.log
+            pip install -q --target /tmp/voicevox/pylib https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl
             cd "$GITHUB_WORKSPACE"
-            ls -R /tmp/voicevox/runtime >> /tmp/setup.log 2>&1 || true
-            test -s /tmp/voicevox/runtime/models/0.vvm
-            test -s /tmp/voicevox/runtime/dict/sys.dic
-            find /tmp/voicevox/runtime -name "libvoicevox_onnxruntime.so*" | grep .
-            test -d /tmp/voicevox/pylib/voicevox_core
-            ls -l /tmp/voicevox/runtime/models/0.vvm
+            ls -l /tmp/voicevox/runtime/models/0.vvm /tmp/voicevox/runtime/dict/sys.dic >> /tmp/setup.log
+            find /tmp/voicevox/runtime -name "libvoicevox_onnxruntime.so*" >> /tmp/setup.log
+            ls /tmp/voicevox/pylib >> /tmp/setup.log
           fi
           echo "voicevox_setup_sec=$(( $(date +%s) - T0 )) cache_hit=${{ steps.vv-cache.outputs.cache-hit }}" | tee /tmp/setup.log
           du -sh /tmp/voicevox | tee -a /tmp/setup.log
@@ -106,10 +102,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           { cat /tmp/setup.log /tmp/tts.log /tmp/voice.log 2>/dev/null; \
-            echo "credit=VOICEVOX:雨晴はう"; } > voice-requests/result.txt
-          git add voice-requests/result.txt
-          git commit -m "音声ノード結果(VOICEVOX) [skip ci]" || exit 0
+            echo "credit=VOICEVOX:雨晴はう"; } > /tmp/result.txt
           for attempt in 1 2 3 4 5; do
-            if git push origin HEAD:main; then break; fi
-            git pull --rebase origin main || true
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            cp /tmp/result.txt voice-requests/result.txt
+            git add voice-requests/result.txt
+            git commit -q -m "音声ノード結果(VOICEVOX) [skip ci]" || exit 0
+            if git push -q origin HEAD:main; then exit 0; fi
+            sleep 3
           done
+          exit 1
