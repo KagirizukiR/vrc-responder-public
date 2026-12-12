@@ -71,6 +71,10 @@ jobs:
               cp responder/recent/decision.json /tmp/keep/decision.json
               git reset --hard origin/main
               mkdir -p responder/inbox $(dirname responder/recent/decision.json)
+              # 競合resetでretention削除が失われinboxが単調増加する
+              # (2026-12-12実測48->73件)。snapshot復元前に47件へ
+              # 再trimし、復元分と合わせて48件に保つ。
+              ls responder/inbox/snapshot-*.json 2>/dev/null | sort | head -n -47 | xargs -r rm -f
               cp /tmp/keep/snapshot-*.json responder/inbox/ || true
               cp /tmp/keep/decision.json responder/recent/decision.json
               git add -u responder/inbox
