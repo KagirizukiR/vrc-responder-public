@@ -324,6 +324,12 @@ def find_existing_post_checked(token, channel_id, bot_id, target,
       return "", False
   return "", False
 def is_consecutive_exempt(item):
+  # 幻覚確率アトリエは連続返信上限外（2件以上可）。
+  # cap・exactly-onceは維持するのでcap_exemptにはしない。
+  if str(item.get("channel_id")
+         or item.get("destination_channel_id") or "") \
+      == "1580522830187987026":
+    return True
   # メンション応答・伝言・VC挨拶・ピン留め感謝・リマインドは維持。
   # 内部ログ対象はexemptにせず連続数へ数える。
   if item.get("reason") in ("mention","dengon_ack"):
@@ -886,6 +892,7 @@ def _main_locked():
       chan_cfg = next((c for c in config.get("channels", [])
               if str(c.get("id")) == dest_channel_id), {})
       if limit > 0 and chan_cfg.get("kind") != "voice" \
+          and not chan_cfg.get("consecutive_exempt") \
           and not is_consecutive_exempt(item):
         try:
           trailing = trailing_bot_posts(

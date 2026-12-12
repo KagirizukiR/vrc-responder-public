@@ -600,6 +600,11 @@ def consecutive_channel_states(snapshot, config, limits, now, bot_id,
         break
     latest = pairs[-1][1]
     kind = channel_kind(latest, config_by_id)
+    # 幻覚確率アトリエ等config consecutive_exempt channelは
+    # 連続返信上限に含めない（2件以上可。cap・exactly-once維持）。
+    consec_exempt = bool(
+      (config_by_id.get(home_channel_id(latest)) or {})
+      .get("consecutive_exempt"))
     states[channel_id] = {
       "channel_id": channel_id,
       "channel_name": latest.get("channel_name") or "",
@@ -614,8 +619,10 @@ def consecutive_channel_states(snapshot, config, limits, now, bot_id,
       "limit": limit if limit > 0 else None,
       # 連続制限は直近の連投防止。最終投稿が24h以上前なら
       # 休眠チャネルの長期候補を永久に飢餓させない。
+      "consecutive_exempt": consec_exempt,
       "blocked": bool(
         kind == "text" and limit > 0 and trailing >= limit
+        and not consec_exempt
         and (now - pairs[-1][0]).total_seconds() < 24 * 3600),
     }
   return states
