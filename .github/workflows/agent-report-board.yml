@@ -6,6 +6,10 @@ on:
     - cron: "*/10 * * * *"
   workflow_dispatch:
   push:
+    paths:
+      - ".github/workflows/agent-report-board.yml"
+      - "responder/scripts/agent_report.py"
+  push:
     paths: ["agent-report-requests/**"]
 permissions:
   contents: read
@@ -19,17 +23,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 1
+          sparse-checkout: |
+            responder/scripts/agent_report.py
+      - uses: actions/checkout@v4
+        with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           fetch-depth: 1
           sparse-checkout: |
             news/agent_report
-            responder/scripts/agent_report.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - name: Post board
-        working-directory: data
         env:
           DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT }}
           DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
-        run: python3 responder/scripts/agent_report.py --repo . --post-roles snapshot gateway
+        run: python3 responder/scripts/agent_report.py --repo data --post-roles snapshot gateway
