@@ -11,6 +11,10 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+try:
+ import read_cursor
+except Exception:  # copy未同期でも取得を止めない
+ read_cursor=None
 
 MAX_WORKERS = 12
 # API上限100で頭打ちし要求/実効をfetch_scopeへ。保持48はworkflow側。
@@ -201,8 +205,15 @@ def _is_target_entry(entry, by_id):
                or entry["id"])
     return home in by_id
 
+def _refill(cursor, entry, raw_list):
+    if not read_cursor or not raw_list: return False
+    ids=[str(r.get("id")) for r in raw_list if str(r.get("id") or "").isdigit()]
+    return bool(ids and read_cursor.refill_needed(
+        cursor, entry["id"], min(ids, key=int)))
+
 def acquisition_state(plan, fetched, config, bot_id, excluded_ids=(),
-                      now=None, exhausted_ids=(), ignore_ids=()):
+                      now=None, exhausted_ids=(), ignore_ids=(),
+                      cursor=None):
     """帯別に候補有無・blocked候補・未取得履歴残存を機械証拠化。
 
     snapshot範囲内全滅≠候補ゼロ。exhaustedは、blocked候補も
@@ -237,7 +248,12 @@ def acquisition_state(plan, fetched, config, bot_id, excluded_ids=(),
                         blocked_cand = True
                     else:
                         cand = True
-            if is_blocked or entry["id"] in exhausted:
+            if _refill(cursor, entry, raw_list):
+                history = True
+            if is_blocked or entry["id"] in exhausted or (
+                    read_cursor and read_cursor.is_exhausted(
+                        cursor, entry["id"])
+                    and not _refill(cursor, entry, raw_list)):
                 continue
             stamps = [ts for raw in raw_list
                       if (ts := _msg_ts(raw)) is not None]
@@ -259,7 +275,7 @@ def _append_older(fetched, entry, older):
 
 def acquisition_return_pages(token, plan, fetched, config, bot_id,
                              excluded_ids=(), max_rounds=3, now=None,
-                             ignore_ids=()):
+                             ignore_ids=(), cursor=None):
     """台帳照合で全脱落したら取得へ帰還しbeforeで探す（1.4）。
 
     長期帯だけ残っても直近・定期は全脱落のため、168h以内の
@@ -295,15 +311,21 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
                     or not _is_target_entry(entry, by_id)
                     or blocked.get(_dest_id(entry, by_id))
                     or exc is not None or not raw_list
-                    or entry["id"] in exhausted
-                    or len(raw_list) < entry["limit"]):
+                    or (entry["id"] in exhausted
+                        and not _refill(cursor, entry, raw_list))
+                    or (read_cursor and read_cursor.is_exhausted(
+                        cursor, entry["id"])
+                        and not _refill(cursor, entry, raw_list))
+                    or (len(raw_list) < entry["limit"]
+                        and not _refill(cursor, entry, raw_list))):
                 continue
             stamps = [ts for raw in raw_list
                       if (ts := _msg_ts(raw)) is not None]
             before = min((str(raw.get("id")) for raw in raw_list
                           if raw.get("id")), key=int, default=None)
             # 最古が168h超ならbeforeは長期帯だけ。定期供給に効かない。
-            if before and stamps and min(stamps) >= now - timedelta(hours=168):
+            if before and stamps and (min(stamps) >= now - timedelta(hours=168)
+                    or _refill(cursor, entry, raw_list)):
                 jobs.append((entry, before))
         if not jobs:
             return errors, round_no, exhausted
@@ -325,7 +347,8 @@ def acquisition_return_pages(token, plan, fetched, config, bot_id,
 
 def add_longterm_boundary_pages(token, plan, fetched, config,
                                 bot_id, now, excluded_ids=(),
-                                max_rounds=3, ignore_ids=()):
+                                max_rounds=3, ignore_ids=(),
+                                cursor=None):
     """未blocked宛先で長期候補が無ければbefore深掘りを継続する。
 
     1巡=対象channel並列1ページ、最大3巡でsnapshot間隔を守る。
@@ -343,8 +366,13 @@ def add_longterm_boundary_pages(token, plan, fetched, config,
             raw_list, exc, _cached = fetched.get(
                 entry["id"], (None, 1, False))
             if exc is not None or not raw_list \
-                    or len(raw_list) < entry["limit"] \
-                    or entry["id"] in exhausted:
+                    or (len(raw_list) < entry["limit"]
+                        and not _refill(cursor, entry, raw_list)) \
+                    or (entry["id"] in exhausted
+                        and not _refill(cursor, entry, raw_list)) \
+                    or (read_cursor and read_cursor.is_exhausted(
+                        cursor, entry["id"])
+                        and not _refill(cursor, entry, raw_list)):
                 continue
             if blocked.get(_dest_id(entry, by_id)):
                 continue
@@ -356,7 +384,10 @@ def add_longterm_boundary_pages(token, plan, fetched, config,
                       if (ts := _msg_ts(raw)) is not None]
             if not stamps:
                 continue
-            if min(stamps) > boundary:
+            if _refill(cursor, entry, raw_list):
+                before = str(min((str(raw.get("id")) for raw in raw_list
+                                  if raw.get("id")), key=int))
+            elif min(stamps) > boundary:
                 before = str(int((boundary.timestamp() * 1000
                                   - 1420070400000)) << 22)
             else:
@@ -997,6 +1028,8 @@ def main():
     # last_message_id不変のchannelは前回snapshotを再利用し、
     # 全channel取得によるsnapshot間隔の律速を機械的に外す。
     channel_cache = prior_channel_cache(args.output_dir)
+    _cursor = (read_cursor.load(os.path.dirname(DATA), prior_snap)
+               if read_cursor else None)
     cached, to_fetch = {}, []
     for entry in fetch_plan:
         prior = channel_cache.get(entry["id"])
@@ -1056,15 +1089,25 @@ def main():
     _now = datetime.now(timezone.utc)
     _return_errors, _return_rounds, _exh1 = acquisition_return_pages(
         token, plan, fetched, config, bot_id, _excluded, now=_now,
-        ignore_ids=_ignore)
+        ignore_ids=_ignore, cursor=_cursor)
     errors.extend(_return_errors)
     _lt_errors, _exh2 = add_longterm_boundary_pages(
         token, plan, fetched, config, bot_id, _now, _excluded,
-        ignore_ids=_ignore)
+        ignore_ids=_ignore, cursor=_cursor)
     errors.extend(_lt_errors)
     _acquisition = acquisition_state(
         plan, fetched, config, bot_id, _excluded, now=_now,
-        exhausted_ids=_exh1 | _exh2, ignore_ids=_ignore)
+        exhausted_ids=_exh1 | _exh2, ignore_ids=_ignore,
+        cursor=_cursor)
+    if read_cursor:
+        _cursor = read_cursor.update(
+            _cursor, plan, fetched, _exh1 | _exh2,
+            now=_now.isoformat())
+        try:
+            read_cursor.save(os.path.dirname(DATA), _cursor)
+        except OSError as exc:
+            errors.append({"channel_id": None,
+                           "error": f"read_cursor save failed: {exc}"})
     _acquisition["return_rounds"] = _return_rounds
     # 高速回帰現在・履歴: 最新snapshot回収→無ければbefore。
     # exhausted(定期・長期とも)が投稿fallbackの唯一の発火証拠。
@@ -1287,6 +1330,7 @@ def main():
         "referenced_fallback_fetches": referenced_fallback_count,
         "errors": errors,
         "acquisition": _acquisition,
+        "read_cursor": _cursor,
         "messages": messages,
     }
     os.makedirs(args.output_dir, exist_ok=True)
