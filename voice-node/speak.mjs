@@ -34,6 +34,8 @@ const guild = client.guilds.cache.get(GUILD) ?? await client.guilds.fetch(GUILD)
 const conn = joinVoiceChannel({ channelId: CHANNEL, guildId: GUILD,
   adapterCreator: guild.voiceAdapterCreator, selfDeaf: true, selfMute: false });
 conn.on("error", (e) => log(`conn error ${e.message}`));
+conn.on("stateChange", (o,n) => log(`conn ${o.status} -> ${n.status}`));
+conn.on("debug", (m) => log(`debug ${m}`));
 await entersState(conn, VoiceConnectionStatus.Ready, 60_000);
 log("VOICE READY");
 const player = createAudioPlayer();
