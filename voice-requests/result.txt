@@ -1,10 +1,13 @@
-voicevox_setup_sec=5 cache_hit=
+voicevox_setup_sec=3 cache_hit=
 182M	/tmp/voicevox
-npm_exit=0 total_setup_sec=7
-tts load_ms=662 style_id=10 chars=38
-tts synth_ms=2080 wav_bytes=331820 credit=VOICEVOX:雨晴はう
-tts_wall_sec=2
-[+1173ms] login ok as るる#0764
+npm_exit=0 total_setup_sec=6
+tts load_ms=1040 style_id=10 chars=34
+tts synth_ms=3589 wav_bytes=286252 credit=VOICEVOX:雨晴はう
+tts_wall_sec=4
+[+429ms] login ok as るる#0764
+[+952ms] conn signalling -> connecting
+[+1494ms] conn connecting -> connecting
+[+1675ms] conn connecting -> signalling
 node:events:1036
       reject(new AbortError(undefined, { cause: signal?.reason }));
              ^
