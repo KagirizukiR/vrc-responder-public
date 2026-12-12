@@ -1,0 +1,32 @@
+name: 専任エージェント生存ボード
+# secret DISCORD_WEBHOOK_URL_AGENT_REPORT をpublic repoへ登録すると有効化。
+# 10分ごとに専任5役の定期報告有無を投稿。欠落=❌で死んでる疑いが一目で分かる。
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agent-report-board
+  cancel-in-progress: false
+jobs:
+  board:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            news/agent_report
+            responder/scripts/agent_report.py
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Post board
+        working-directory: data
+        env:
+          DISCORD_WEBHOOK_URL_AGENT_REPORT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_REPORT }}
+        run: python3 responder/scripts/agent_report.py --repo . --post
