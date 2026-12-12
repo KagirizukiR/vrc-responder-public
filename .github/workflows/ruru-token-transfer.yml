@@ -1,0 +1,64 @@
+name: るるtoken転送
+
+# public実行・private保管: 既存public secretをprivate側request公開鍵で
+# 暗号化し、暗号化blobのみprivateへcommit-backする。平文・鍵は出さない。
+# request鍵はpublicへ置かず、PRIVATE_REPO_TOKENでprivateから取得する。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [token-transfer-requests/req.txt]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ruru-token-transfer
+  cancel-in-progress: false
+
+jobs:
+  transfer:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout private data
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder/state
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Encrypt and commit back to private
+        working-directory: data
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          set -eu
+          test -n "$DISCORD_BOT_TOKEN"
+          pem=responder/state/ruru-token-transfer-request.pem
+          blob=responder/state/ruru-token-transfer.bin.b64
+          test -s "$pem"
+          openssl pkey -pubin -in "$pem" -noout
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          for attempt in $(seq 1 30); do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            test -s "$pem"
+            printf %s "$DISCORD_BOT_TOKEN" | openssl pkeyutl -encrypt -pubin -inkey "$pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0 > "$blob"
+            echo >> "$blob"
+            test -s "$blob"
+            echo "blob_bytes=$(wc -c < "$blob") blob_sha256=$(sha256sum "$blob" | cut -d' ' -f1)"
+            git add "$blob"
+            if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+            git commit -q -m "Responder token transfer [skip ci]"
+            if git push -q origin HEAD:main; then echo "transfer committed"; exit 0; fi
+            sleep 2
+          done
+          echo "transfer push failed after 30 attempts" >&2
+          exit 1
