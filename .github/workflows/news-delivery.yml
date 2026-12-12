@@ -1,0 +1,64 @@
+name: ニュース配送（公開側）
+
+# 正経路: public Actions + bot token配送。webhook secretはpublicへ
+# 登録しない。private repoはデータ置き場としてsparse checkoutし、
+# 台帳claim→投稿→台帳commit-backをscripts/bot_deliver.py --actions
+# がexactly-once(sha台帳+nonce+claim直前refresh)で行う。
+# fortune/weatherはbot SEND権限なしprobeのみで、private最小実行
+# (webhook 2カテゴリのみ)が回収する。
+# trigger: request push(即時) + cron poll(5分、滞留回収) + 手動。
+#
+# Required secrets in THIS repo:
+#   DISCORD_BOT_TOKEN  - るるbot token
+#   PRIVATE_REPO_TOKEN - contents:write on KagirizukiR/vrc-news-discord
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "news-delivery-requests/**"
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: news-delivery
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout private data repo (sparse, shallow)
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            news
+            state
+            scripts
+            responder/config.json
+            responder/scripts/egress_gateway.py
+            responder/scripts/phase_timing.py
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+
+      - name: Test delivery logic
+        working-directory: data/scripts
+        run: python3 -m unittest test_bot_deliver
+
+      - name: Generate current weather slot file
+        working-directory: data
+        run: python3 scripts/weather_daily.py
+
+      - name: Deliver undelivered news via bot token
+        working-directory: data
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: python3 scripts/bot_deliver.py --actions --repo .
