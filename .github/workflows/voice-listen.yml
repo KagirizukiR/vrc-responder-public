@@ -1,0 +1,89 @@
+name: るるVC聴取
+on:
+  push:
+    branches: [main]
+    paths: ["voice-requests/listen.txt"]
+  workflow_dispatch:
+permissions: {contents: write}
+concurrency: {group: voice-listen, cancel-in-progress: false}
+jobs:
+  listen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            voice-node
+            voice-requests
+      - name: node_modules cache
+        id: npm-cache
+        uses: actions/cache@v4
+        with:
+          path: voice-node/node_modules
+          key: voice-node-npm-${{ hashFiles('voice-node/package-lock.json') }}
+      - name: STTモデル cache
+        id: stt-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sensevoice
+          key: stt-sensevoice-int8-2024-07-17-v1
+      - name: 依存導入
+        run: |
+          set -e
+          [ "${{ steps.npm-cache.outputs.cache-hit }}" = "true" ] || (cd voice-node && npm ci --no-audit --no-fund)
+          pip install -q "sherpa-onnx==2.0.4"
+          if [ "${{ steps.stt-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p /tmp/sensevoice
+            curl -fsSL -o /tmp/model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2
+            tar xjf /tmp/model.tar.bz2 -C /tmp
+            cp /tmp/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/model.int8.onnx /tmp/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/tokens.txt /tmp/sensevoice/
+          fi
+          echo "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51  /tmp/sensevoice/model.int8.onnx" | sha256sum -c -
+      - name: VC聴取
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          RURU_VOICE_GUILD_ID: "1449169220716855502"
+          RURU_VOICE_CHANNEL_ID: "1449169222050648169"
+          RURU_ML_CREW_ROLE_ID: "1580518781380333598"
+        run: |
+          SECONDS_REQ=$(tr -dc '0-9' < voice-requests/listen.txt); SECONDS_REQ=${SECONDS_REQ:-240}
+          mkdir -p /tmp/voice_inbox
+          cd voice-node && node listen.mjs /tmp/voice_inbox "$SECONDS_REQ" | tee /tmp/listen.log
+      - name: 文字起こし+暗号化回収
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob,json,os,subprocess
+          out=[]
+          for meta_path in sorted(glob.glob('/tmp/voice_inbox/*.json')):
+              meta=json.load(open(meta_path))
+              r=subprocess.run(['python3','voice-node/stt.py','/tmp',meta['wav']],
+                  env={**os.environ,'RURU_STT_MODEL':'/tmp/sensevoice','RURU_STT_THREADS':'2'},
+                  capture_output=True,text=True)
+              os.remove(meta['wav']); os.remove(meta_path)
+              if r.returncode: out.append({**meta,'error':(r.stderr or r.stdout)[-300:]}); continue
+              res=json.loads(r.stdout.strip().splitlines()[-1])
+              out.append({k:meta.get(k) for k in ('user_id','user_name','speaker_kind','channel_id','started_at')}|res)
+          json.dump({'utterances':out},open('/tmp/transcripts.json','w'),ensure_ascii=False)
+          print('utterances',len(out))
+          PY
+          openssl cms -encrypt -binary -in /tmp/transcripts.json -out /tmp/listen.enc -outform DER voice-node/listen-cert.pem
+          rm -f /tmp/transcripts.json
+          { cat /tmp/listen.log 2>/dev/null; echo "enc_bytes=$(stat -c%s /tmp/listen.enc)"; } > /tmp/status.txt
+      - name: 結果を書き戻す(暗号文のみ)
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch -q origin main; git reset -q --hard origin/main
+            mkdir -p voice-results
+            cp /tmp/listen.enc voice-results/listen.enc
+            cp /tmp/status.txt voice-results/listen-status.txt
+            git add voice-results/listen.enc voice-results/listen-status.txt
+            git commit -q -m "VC聴取結果(暗号文) [skip ci]" || exit 0
+            git push -q origin HEAD:main && exit 0
+            sleep 3
+          done
+          exit 1
