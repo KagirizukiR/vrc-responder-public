@@ -1,0 +1,63 @@
+name: るるdecision共通workflow
+# primary/periodic/longterm/responseの共通本体。差分はmodeと
+# recent_decisionの出力optionのみで、caller側に残す。
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: true
+        type: string
+      output_option:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  decision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MODE: ${{ inputs.mode }}
+      OUTPUT_OPTION: ${{ inputs.output_option }}
+    steps:
+      - name: Checkout private data
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Compute decision
+        working-directory: data
+        run: |
+          SNAPSHOT=$(ls responder/inbox/snapshot-*.json | tail -n 1)
+          echo "snapshot: $SNAPSHOT"
+          mkdir -p "responder/$MODE"
+          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 responder/scripts/recent_decision.py --snapshot "$SNAPSHOT" --modes "$MODE" "$OUTPUT_OPTION" "responder/$MODE/decision.json" --no-side-effects
+      - name: Commit decision
+        working-directory: data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "responder/$MODE/decision.json"
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "Responder $MODE decision [skip ci]"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if git push origin HEAD:main; then break; fi
+            if [ "$attempt" = 8 ]; then echo "commit-back push failed" >&2; exit 1; fi
+            git fetch origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              rm -rf /tmp/keep && mkdir /tmp/keep
+              cp "responder/$MODE/decision.json" /tmp/keep/decision.json
+              git reset --hard origin/main
+              mkdir -p responder/inbox "responder/$MODE"
+              cp /tmp/keep/decision.json "responder/$MODE/decision.json"
+              git add "responder/$MODE/decision.json"
+              git diff --cached --quiet || git commit -m "Responder $MODE decision [skip ci]"
+            fi
+            sleep 1
+          done
