@@ -526,9 +526,11 @@ def response_forward_channel_id(message, config, kind=None,
                        kind, component, lane)
 
 def post_destination(channel_id, config, component=None, api_label=None,
-                     target_id=None, exempt_kind=None):
-  """投稿フォールバック宛先はざつだん！固定。VC挨拶だけ例外。"""
-  if exempt_kind == "vc_greeting":
+                     target_id=None, exempt_kind=None,
+                     spontaneous_post=False):
+  """投稿フォールバック宛先はざつだん！固定。VC挨拶と、寂しい高による
+  自発投稿(フォールバックではない)は指定宛先のまま。"""
+  if exempt_kind == "vc_greeting" or spontaneous_post:
     return str(channel_id or "")
   if component == "post" or api_label == "投稿" or str(
       target_id or "").startswith("post-"):

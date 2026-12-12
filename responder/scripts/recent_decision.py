@@ -106,6 +106,11 @@ def decision_record(snapshot, result, fallback_allowed=True,
     "worker_contract": result.get("worker_contract"),
     "cap_counts": result.get("cap_counts"),
     "recent": result.get("recent"),
+    # quietイベント定義: 最直近・直近の候補が無い状態
+    # (pool0・対象なし・blocked候補なし)。
+    "quiet": (not targets
+      and not ((result.get("recent") or {}).get("pool"))
+      and not (result.get("blocked_candidates") or [])),
     # B2 fallback: 全mode候補ゼロ時のみ
     "api_label": "投稿" if fallback else result.get("api_label"),
     "digest": result.get("digest"),
@@ -375,6 +380,19 @@ def main():
                and not any_candidate),
       dengon_due=(broadcast_due if mode == "recent"
             else None)))
+  if "recent" in results and not args.no_side_effects:
+    # quiet検出を感情へ反映(private側のみ。public shellには
+    # free_willが無くskipされ、decision.jsonのquietフラグだけ運ばれる)。
+    try:
+      import importlib
+      fw = importlib.import_module("free_will")
+      r = results["recent"]
+      count = ((r.get("recent") or {}).get("pool") or 0) \
+        + len(r.get("blocked_candidates") or []) \
+        + len(r.get("targets") or [])
+      fw.observe_recent_candidates(REPO, count)
+    except Exception as exc:  # noqa: BLE001
+      print(f"quiet observation skipped: {exc!r}", file=sys.stderr)
   return 0
 
 if __name__ == "__main__":

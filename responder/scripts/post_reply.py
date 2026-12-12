@@ -769,7 +769,8 @@ def _main_locked():
       _forced=_comp.post_destination(
         channel_id,config,component=item.get("component"),
         api_label=item.get("api_label"),target_id=target,
-        exempt_kind=item.get("exempt_kind"))
+        exempt_kind=item.get("exempt_kind"),
+        spontaneous_post=bool(item.get("spontaneous_post")))
       if _forced!=channel_id:
         channel_id=_forced;item["forward_to_channel_id"]=None
     except Exception:
