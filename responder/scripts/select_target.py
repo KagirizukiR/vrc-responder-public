@@ -1242,11 +1242,23 @@ def brief_result(result):
             "resolved": bool(ref),
         }
 
-    if out.get("digest"):
-        out["digest"] = {
-            "candidate_id": out["digest"].get("candidate_id"),
-            "message_ids": out["digest"].get("message_ids", []),
+    def brief_digest(digest):
+        if not digest:
+            return digest
+        return {
+            "candidate_id": digest.get("candidate_id"),
+            "message_ids": digest.get("message_ids", []),
         }
+
+    # briefはmetadata-only: digest/digests/candidate_stock内の
+    # 本文(content)も落とす（単数digestだけ落として複数側から
+    # 漏れる再発を断つ）。
+    out["digest"] = brief_digest(out.get("digest"))
+    out["digests"] = [brief_digest(d)
+                      for d in out.get("digests") or []]
+    out["candidate_stock"] = [
+        {**item, "digest": brief_digest(item.get("digest"))}
+        for item in out.get("candidate_stock") or []]
     out["target"] = brief_target(out.get("target"))
     out["targets"] = [brief_target(t)
                       for t in out.get("targets") or []]
