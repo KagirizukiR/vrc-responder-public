@@ -187,6 +187,16 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
         archive_items.append(json.load(fh))
     except (OSError, ValueError):
       continue
+  # posted archive名だけ列挙し、台帳欠落でも誤タグを防ぐ
+  # (本文は読まない)。snapshot証拠なきarchive単独では
+  # 台帳へ実投稿として復元しない既存規則は維持する。
+  try:
+    archive_ids = {
+      name[len("reply-"):-len(".json")]
+      for name in os.listdir(archive_dir)
+      if name.startswith("reply-") and name.endswith(".json")}
+  except OSError:
+    archive_ids = set()
   def mutate(fresh):
     restored = components.reconcile_posted_archive(
       snapshot.get("messages", []), fresh, archive_items,
@@ -196,7 +206,8 @@ def record_nonhuman_rejections(snapshot_path, ledger_path,
     reconciled = components.reconcile_participant_ledger(
       snapshot.get("messages", []), fresh,
       config.get("bot_application_id", ""),
-      (config.get("ml_crew_role") or {}).get("id"))
+      (config.get("ml_crew_role") or {}).get("id"),
+      archive_target_ids=archive_ids)
     revived = (reconciled["revived_rejected"]
                + reconciled["revived_replied"])
     rejected = fresh.setdefault("rejected_message_ids", [])

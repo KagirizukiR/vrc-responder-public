@@ -60,22 +60,56 @@ def parse_tags(text, header_only=False):
 def tag_count(tags, name):
   counts = [t["count"] for t in tags if t["name"] == name]
   return max(counts) if counts else 0
+def _tag_dt(tag):
+  return datetime.strptime(
+      tag["at"], "%Y/%m/%d/%H:%M:%S").replace(
+          tzinfo=timezone(timedelta(hours=9)))
+def _reply_posts(ledger, message_id):
+  out = []
+  for p in (ledger or {}).get("posts", []):
+    if not isinstance(p, dict) \
+        or str(p.get("target_message_id")) != str(message_id) \
+        or p.get("kind", "reply") != "reply" \
+        or not p.get("posted_at"):
+      continue
+    try:
+      out.append((parse_ts(p["posted_at"]), p))
+    except (TypeError, ValueError):
+      continue
+  return sorted(out, key=lambda x: x[0])
 def re_replyable(ledger, message_id):
   rec = ledger_records(ledger)
   tags = parse_tags(rec["tags"].get(str(message_id), ""))
   if tag_count(tags, "再返信可") <= tag_count(tags, "再返信済"):
     return False
-  latest = max(t["at"] for t in tags if t["name"] == "再返信可")
-  latest_dt = datetime.strptime(
-      latest, "%Y/%m/%d/%H:%M:%S").replace(
-          tzinfo=timezone(timedelta(hours=9)))
-  # 旧台帳で再返信済未記録でも、タグ後の実投稿で消費済みと判定する。
+  latest_dt = max(_tag_dt(t) for t in tags
+                  if t["name"] == "再返信可")
+  # タグ後の実投稿は消費済み。タグ直前(7日以内)の実投稿も、
+  # 台帳欠落時にdigest吸収と誤認して付けたタグを無効化する
+  # (dup24: recovered_archive復元後もタグが残り再投稿)。
+  # 7日超前の実投稿へのタグだけが正規の復活(再返信)経路。
   return not any(
-      str(p.get("target_message_id")) == str(message_id)
-      and p.get("kind", "reply") == "reply"
-      and p.get("posted_at")
-      and parse_ts(p["posted_at"]) > latest_dt
-      for p in (ledger or {}).get("posts", []) if isinstance(p, dict))
+      posted_at > latest_dt - timedelta(days=7)
+      for posted_at, _p in _reply_posts(ledger, message_id))
+def re_reply_authorized(ledger, message_id):
+  """複数実投稿が全て正規の再返信タグで許可されていたか。
+  2件目以降は、直前投稿から7日超後に発行され当該投稿前に
+  ある未使用の再返信可タグを1件ずつ消費した場合のみ正規。"""
+  posts = _reply_posts(ledger, message_id)
+  if len(posts) < 2:
+    return False
+  rec = ledger_records(ledger)
+  tags = sorted(_tag_dt(t) for t in
+      parse_tags(rec["tags"].get(str(message_id), ""))
+      if t["name"] == "再返信可")
+  used = 0
+  for (prev_at, _), (posted_at, _) in zip(posts, posts[1:]):
+    while used < len(tags) and tags[used] <= prev_at + timedelta(days=7):
+      used += 1
+    if used >= len(tags) or tags[used] >= posted_at:
+      return False
+    used += 1
+  return True
 def note_eligible_tags(tags):
   return tag_count(tags, "ノート済") <= tag_count(tags, "再ノート可")
 def append_tag(text, name, now):

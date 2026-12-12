@@ -7,7 +7,7 @@ CAP_WINDOW = timedelta(minutes=60)
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
-EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder")
+EXEMPT_KINDS=("pin","vc_greeting","dengon_reminder","heart")
 
 def is_exempt_post(post):
     return bool(
@@ -38,8 +38,10 @@ def new_incidents(ledger, now):
     }
     try:
         import third_structure
+        # 消費済みタグでも正規の再返信は事故ではない
+        # (re_replyableは消費後にFalseになるため使わない)。
         recorded |= {t for t in duplicate_targets(ledger)
-                     if third_structure.re_replyable(ledger, t)}
+                     if third_structure.re_reply_authorized(ledger, t)}
     except ImportError:
         pass
     incidents = []
@@ -69,7 +71,7 @@ def counted_random_posts(ledger, internal_log_target_ids=None):
     try:
         import third_structure
         dup = {t for t in dup
-               if not third_structure.re_replyable(ledger, t)}
+               if not third_structure.re_reply_authorized(ledger, t)}
     except ImportError:
         pass
     counted = []

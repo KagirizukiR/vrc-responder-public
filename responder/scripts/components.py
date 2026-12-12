@@ -225,10 +225,13 @@ def nonhuman_rejection_ids(messages, bot_application_id="",
 
 def reconcile_participant_ledger(messages, ledger,
                                  bot_application_id="",
-                                 ml_crew_role_id=None, now=None):
+                                 ml_crew_role_id=None, now=None,
+                                 archive_target_ids=None):
   """ロール追加・抽出条件変更時の過去台帳不整合を自走復旧。
   機械学習媒体船員ロール該当の旧却下を除去し、実投稿なき
-  digest吸収 replied へ再返信可タグを付ける。名前/ID名指し禁止。"""
+  digest吸収 replied へ再返信可タグを付ける。名前/ID名指し禁止。
+  posted archive実在は台帳posts欠落でも実投稿証拠として扱い、
+  タグを付けない(dup24: archive実在・台帳欠落で誤タグ)。"""
   ml_ids = {str(m.get("id")) for m in messages or []
             if is_ml_crew_message(m, ml_crew_role_id)}
   rejected = ledger.get("rejected_message_ids") or []
@@ -242,6 +245,14 @@ def reconcile_participant_ledger(messages, ledger,
       {mid: stamp for mid in revived})
   posted = {str(p.get("target_message_id")) for p in
             ledger.get("posts") or []}
+  posted |= {str(x) for x in archive_target_ids or []}
+  # snapshot内るる返信も実投稿証拠(archive欠落時の誤タグ防止)。
+  if bot_application_id:
+    posted |= {str(m.get("referenced_message_id"))
+               for m in messages or []
+               if str(m.get("author_id") or "")
+               == str(bot_application_id)
+               and m.get("referenced_message_id")}
   tags = ledger.setdefault("tags", {})
   revived_replied = []
   try:
