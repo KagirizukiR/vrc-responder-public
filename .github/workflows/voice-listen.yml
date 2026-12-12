@@ -19,6 +19,7 @@ jobs:
           sparse-checkout: |
             voice-node
             voice-requests
+            voice-results
       - name: node_modules cache
         id: npm-cache
         uses: actions/cache@v4
