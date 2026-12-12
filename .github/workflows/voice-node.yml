@@ -1,4 +1,4 @@
-name: るる音声ノード実証
+name: るる音声ノード
 
 on:
   push:
@@ -25,60 +25,78 @@ jobs:
             voice-node
             voice-requests
 
-      - name: 依存cache復元(node_modules+espeak deb)
-        id: deps-cache
+      - name: node_modules cache
+        id: npm-cache
         uses: actions/cache@v4
         with:
-          path: |
-            voice-node/node_modules
-            ~/.cache/voice-apt-debs
-          key: voice-deps-${{ runner.os }}-${{ hashFiles('voice-node/package-lock.json') }}-v1
+          path: voice-node/node_modules
+          key: voice-node-npm-${{ hashFiles('voice-node/package-lock.json') }}
 
-      - name: 音声合成(espeak-ng)と依存導入
-        env:
-          CACHE_HIT: ${{ steps.deps-cache.outputs.cache-hit }}
+      # VOICEVOX CORE一式(wheel+onnxruntime+辞書+0.vvm、約180MB)をcache。
+      # 声=雨晴はう style10(大人しめ)。春日部つむぎは同一0.vvm内style8。
+      # クレジット必須: VOICEVOX:雨晴はう
+      - name: VOICEVOX cache
+        id: vv-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/voicevox
+          key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v1
+
+      - name: VOICEVOX取得(cache miss時)+npm並行導入
         run: |
-          echo "deps_start_epoch=$(date +%s.%N)" | tee /tmp/timing.txt
-          APT_DIR="$HOME/.cache/voice-apt-debs"; mkdir -p "$APT_DIR"
-          install_espeak() { sudo dpkg -i "$APT_DIR"/*.deb > /dev/null 2>&1; }
-          if [ "$CACHE_HIT" = "true" ] && [ -d voice-node/node_modules ]; then
-            echo "cache=hit"
-            install_espeak || { sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng > /dev/null; }
+          set -e
+          T0=$(date +%s)
+          if [ "${{ steps.npm-cache.outputs.cache-hit }}" = "true" ]; then
+            echo 0 > /tmp/npm.exit; echo cached > /tmp/npm.log; NPM_PID=""
           else
-            echo "cache=miss"
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --download-only -o Dir::Cache::Archives="$APT_DIR" espeak-ng > /dev/null
-            sudo chown -R "$(id -un)" "$APT_DIR"; rm -rf "$APT_DIR/partial" "$APT_DIR/lock"
-            install_espeak || sudo apt-get install -y -qq espeak-ng > /dev/null
-            (cd voice-node && npm ci --no-audit --no-fund)
-            rm -rf voice-node/node_modules/@types voice-node/node_modules/undici-types
+            (cd voice-node && npm ci --no-audit --no-fund > /tmp/npm.log 2>&1; echo $? > /tmp/npm.exit) &
+            NPM_PID=$!
           fi
-          command -v ffmpeg > /dev/null || (cd voice-node && npm install --no-save --no-audit --no-fund ffmpeg-static)
-          ffmpeg -version | head -1
-          espeak-ng -v ja -s 130 -w /tmp/speech.wav "こんにちは。るるだよ。聞こえてるかな。"
-          echo "deps_end_epoch=$(date +%s.%N)" >> /tmp/timing.txt
-          cat /tmp/timing.txt
+          if [ "${{ steps.vv-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p /tmp/voicevox/runtime
+            curl -fsSL -o /tmp/download-linux-x64 \
+              https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/download-linux-x64
+            chmod +x /tmp/download-linux-x64
+            /tmp/download-linux-x64 --only onnxruntime models dict \
+              --models-pattern 0.vvm --models-version 0.17.0 \
+              --onnxruntime-version 1.17.3 -o /tmp/voicevox/runtime
+            pip install -q --target /tmp/voicevox/pylib \
+              https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl
+          fi
+          echo "voicevox_setup_sec=$(( $(date +%s) - T0 )) cache_hit=${{ steps.vv-cache.outputs.cache-hit }}" | tee /tmp/setup.log
+          du -sh /tmp/voicevox | tee -a /tmp/setup.log
+          [ -n "$NPM_PID" ] && wait $NPM_PID
+          echo "npm_exit=$(cat /tmp/npm.exit) total_setup_sec=$(( $(date +%s) - T0 ))" | tee -a /tmp/setup.log
+          test "$(cat /tmp/npm.exit)" = "0"
 
-      - name: VC join+発話
+      - name: VC join(並行)+VOICEVOX合成+発話
         env:
+          RURU_TTS_STYLE_ID: "10"
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           RURU_VOICE_GUILD_ID: "1449169220716855502"
           RURU_VOICE_CHANNEL_ID: "1449169222050648169"
         run: |
-          set +e
-          { echo "speak_start_epoch=$(date +%s.%N)"; cat /tmp/timing.txt; } > /tmp/voice.log
-          (cd voice-node && node speak.mjs /tmp/speech.wav) >> /tmp/voice.log 2>&1
-          echo "exit=$?" >> /tmp/voice.log
+          T0=$(date +%s)
+          rm -f /tmp/speech.wav
+          (cd voice-node && node speak.mjs /tmp/speech.wav) > /tmp/voice.log 2>&1 &
+          SPEAK_PID=$!
+          PYTHONPATH=/tmp/voicevox/pylib python3 voice-node/tts.py \
+            /tmp/voicevox/runtime voice-requests/test.txt /tmp/speech.wav \
+            | tee /tmp/tts.log
+          echo "tts_wall_sec=$(( $(date +%s) - T0 ))" | tee -a /tmp/tts.log
+          wait $SPEAK_PID; echo "exit=$?" >> /tmp/voice.log
           cat /tmp/voice.log
+          cat /tmp/setup.log /tmp/tts.log /tmp/voice.log >> "$GITHUB_STEP_SUMMARY"
 
       - name: 結果を書き戻す
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          cp /tmp/voice.log voice-requests/result.txt 2>/dev/null || echo "no log" > voice-requests/result.txt
+          { cat /tmp/setup.log /tmp/tts.log /tmp/voice.log 2>/dev/null; \
+            echo "credit=VOICEVOX:雨晴はう"; } > voice-requests/result.txt
           git add voice-requests/result.txt
-          git commit -m "音声ノード実証結果 [skip ci]" || exit 0
+          git commit -m "音声ノード結果(VOICEVOX) [skip ci]" || exit 0
           for attempt in 1 2 3 4 5; do
             if git push origin HEAD:main; then break; fi
             git pull --rebase origin main || true
