@@ -4,11 +4,11 @@ on:
   push:
     branches: [main]
     paths:
-      - "voice-requests/**"
+      - "voice-requests/test.txt"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: voice-node
@@ -50,4 +50,21 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           RURU_VOICE_GUILD_ID: "1449169220716855502"
           RURU_VOICE_CHANNEL_ID: "1449169222050648169"
-        run: cd voice-node && node speak.mjs /tmp/speech.wav
+        run: |
+          set +e
+          (cd voice-node && node speak.mjs /tmp/speech.wav) > /tmp/voice.log 2>&1
+          echo "exit=$?" >> /tmp/voice.log
+          cat /tmp/voice.log
+
+      - name: 結果を書き戻す
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          cp /tmp/voice.log voice-requests/result.txt 2>/dev/null || echo "no log" > voice-requests/result.txt
+          git add voice-requests/result.txt
+          git commit -m "音声ノード実証結果 [skip ci]" || exit 0
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then break; fi
+            git pull --rebase origin main || true
+          done
