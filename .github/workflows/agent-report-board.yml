@@ -1,6 +1,6 @@
 name: 専任エージェント生存ボード
-# secret DISCORD_WEBHOOK_URL_AGENT_REPORT をpublic repoへ登録すると有効化。
-# 10分ごとに専任5役の定期報告有無を投稿。欠落=❌で死んでる疑いが一目で分かる。
+# 役別secret DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT / _GATEWAY をpublic repoへ登録すると有効化。
+# 10分ごとに各専任の定期報告を役別チャネルへ投稿。欠落=❌で死んでる疑いが一目で分かる。
 on:
   schedule:
     - cron: "*/10 * * * *"
@@ -28,5 +28,6 @@ jobs:
       - name: Post board
         working-directory: data
         env:
-          DISCORD_WEBHOOK_URL_AGENT_REPORT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_REPORT }}
-        run: python3 responder/scripts/agent_report.py --repo . --post
+          DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT }}
+          DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
+        run: python3 responder/scripts/agent_report.py --repo . --post-roles snapshot gateway
