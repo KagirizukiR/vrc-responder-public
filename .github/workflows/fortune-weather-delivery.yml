@@ -1,11 +1,12 @@
 name: 時報・天気配送（公開側）
 
-# fortune(時報)/weatherはbot SEND権限なし。private Actions無料枠
-# 枯渇でprivate最小実行が止まり2026-12-12 15:15枠から未配送と
-# なったため、webhook配送をpublic実行へ移す。
+# fortune(時報)/weatherはbot SEND権限なし403だが既存webhookが
+# 実在する。webhook secretは新規登録せず、既存DISCORD_BOT_TOKEN
+# でpost_allがchannelの既存webhookを列挙(無ければ作成)して
+# 配送するsecretなし代替経路。env webhook secretがあれば優先
+# (任意override)。MANAGE_WEBHOOKS不可なら403が台帳へ記録される。
 # Required secrets in THIS repo:
-#   DISCORD_WEBHOOK_URL_FORTUNE / DISCORD_WEBHOOK_URL_WEATHER
-#   PRIVATE_REPO_TOKEN (既存)
+#   DISCORD_BOT_TOKEN / PRIVATE_REPO_TOKEN (いずれも既存)
 
 on:
   schedule:
@@ -35,6 +36,7 @@ jobs:
             news/weather
             state
             scripts
+            responder/scripts/egress_gateway.py
             responder/scripts/phase_timing.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
@@ -42,16 +44,16 @@ jobs:
       - name: Post fortune/weather backlog via webhook
         working-directory: data
         env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
           DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
         run: |
           set -euo pipefail
-          if [ -z "${DISCORD_WEBHOOK_URL_FORTUNE}" ] && [ -z "${DISCORD_WEBHOOK_URL_WEATHER}" ]; then
-            echo "webhook secrets not registered; skip"
-            exit 0
-          fi
-          mapfile -t FILES < <(ls news/fortune/*.md news/weather/*.md 2>/dev/null | sort | tail -n 60)
-          python3 scripts/post_all.py --slot-backfill "${FILES[@]}"
+          # secret欠落を成功skipにしない。post_allが台帳へfailed理由を
+          # 記録し、commit-back後にwatchdogが未達として検出する。
+          # 列挙はslot_backfill(直近2日・カテゴリ別)が正本。tail -60は
+          # fortune古枠を押し出して未達を永久に残すため使わない。
+          python3 scripts/post_all.py --slot-backfill
 
       - name: Commit delivery state back to private repo
         if: always()
