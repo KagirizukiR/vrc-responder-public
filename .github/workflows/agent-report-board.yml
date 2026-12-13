@@ -6,31 +6,21 @@ on:
     - cron: "*/10 * * * *"
   workflow_dispatch:
   push:
-    paths:
-      - ".github/workflows/agent-report-board.yml"
-      - "agent-report-requests/**"
-permissions:
-  contents: read
-concurrency:
-  group: agent-report-board
-  cancel-in-progress: false
+    paths: [".github/workflows/agent-report-board.yml", "agent-report-requests/**"]
+permissions: {contents: read}
+concurrency: {group: agent-report-board}
 jobs:
   board:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          sparse-checkout: |
-            agent-report-requests/board.txt
+        with: {sparse-checkout: agent-report-requests/board.txt}
       - uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
-          fetch-depth: 1
-          sparse-checkout: |
-            responder/scripts/agent_report.py
+          sparse-checkout: responder/scripts/agent_report.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - name: Post board via webhook
@@ -39,5 +29,6 @@ jobs:
           DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
           DISCORD_WEBHOOK_URL_AGENT_VOICEVOX: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_VOICEVOX }}
         run: |
-          python3 data/responder/scripts/agent_report.py --post-payload agent-report-requests/board.txt --post-roles snapshot gateway voice
-          python3 data/responder/scripts/agent_report.py --assert-payload agent-report-requests/board.txt --assert-fresh snapshot gateway voice
+          s=data/responder/scripts/agent_report.py p=agent-report-requests/board.txt r="snapshot gateway voice"
+          python3 $s --post-payload $p --post-roles $r
+          python3 $s --assert-payload $p --assert-fresh $r
