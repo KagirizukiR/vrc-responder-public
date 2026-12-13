@@ -4,8 +4,7 @@ name: ニュース配送（公開側）
 # 登録しない。private repoはデータ置き場としてsparse checkoutし、
 # 台帳claim→投稿→台帳commit-backをscripts/bot_deliver.py --actions
 # がexactly-once(sha台帳+nonce+claim直前refresh)で行う。
-# fortune/weatherはbot SEND権限なしprobeのみで、private最小実行
-# (webhook 2カテゴリのみ)が回収する。
+# fortune/weatherはfortune-weather-delivery.ymlが配送する。
 # trigger: request push(即時) + cron poll(5分、滞留回収) + 手動。
 #
 # Required secrets in THIS repo:

@@ -1,12 +1,12 @@
 name: 時報・天気配送（公開側）
 
-# fortune(時報)/weatherはbot SEND権限なし403だが既存webhookが
-# 実在する。webhook secretは新規登録せず、既存DISCORD_BOT_TOKEN
-# でpost_allがchannelの既存webhookを列挙(無ければ作成)して
-# 配送するsecretなし代替経路。env webhook secretがあれば優先
-# (任意override)。MANAGE_WEBHOOKS不可なら403が台帳へ記録される。
-# Required secrets in THIS repo:
-#   DISCORD_BOT_TOKEN / PRIVATE_REPO_TOKEN (いずれも既存)
+# bot SEND権限なし403のため既存webhook経由で配送する。webhook
+# secretは新規登録せずDISCORD_BOT_TOKENで既存webhookを列挙
+# (無ければ作成)し、env secretがあれば優先。MANAGE_WEBHOOKS
+# 不可なら403が台帳へ記録される。secrets: DISCORD_BOT_TOKEN /
+# PRIVATE_REPO_TOKEN(いずれも既存)。列挙正本はpost_all
+# --slot-backfill(直近2日・カテゴリ別)。secret欠落も成功skip
+# にせず台帳へfailed記録しwatchdogが未達検出する。
 
 on:
   schedule:
@@ -14,8 +14,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "news/fortune-weather-requests/**"
+    paths: ["news/fortune-weather-requests/**"]
 
 permissions:
   contents: read
@@ -29,12 +28,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout private data repo (sparse, shallow)
+      - name: Checkout private data (sparse)
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
-          fetch-depth: 1
           sparse-checkout: |
             news/fortune
             news/weather
@@ -47,29 +45,22 @@ jobs:
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
 
-      - name: Post fortune/weather backlog via webhook
+      - name: Post fortune/weather backlog
         working-directory: data
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
           DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
-        run: |
-          set -euo pipefail
-          # secret欠落を成功skipにしない。post_allが台帳へfailed理由を
-          # 記録し、commit-back後にwatchdogが未達として検出する。
-          # 列挙はslot_backfill(直近2日・カテゴリ別)が正本。tail -60は
-          # fortune古枠を押し出して未達を永久に残すため使わない。
-          python3 scripts/post_all.py --slot-backfill
+        run: python3 scripts/post_all.py --slot-backfill
 
-      - name: Commit delivery state back to private repo
+      - name: Commit delivery state back
         if: always()
         working-directory: data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          # 台帳は単一行JSONでprivate mainが高頻度更新されるため
-          # rebaseは常時競合する。自分の結果を退避し、origin最新
-          # 台帳へ機械mergeしてからcommit/pushする(競合時は再merge)。
+          # 台帳は単一行JSONで高頻度更新されrebaseは常時競合する
+          # ため、結果を退避しorigin最新台帳へ機械mergeする。
           cp state/deliveries.json /tmp/ours-deliveries.json
           cp state/notices.json /tmp/ours-notices.json 2>/dev/null || echo '{}' > /tmp/ours-notices.json
           for attempt in 1 2 3 4 5; do
