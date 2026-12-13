@@ -12,6 +12,10 @@ on:
   schedule:
     - cron: "*/10 * * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "news/fortune-weather-requests/**"
 
 permissions:
   contents: read

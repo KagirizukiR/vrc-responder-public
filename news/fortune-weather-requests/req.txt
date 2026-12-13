@@ -1,0 +1,1 @@
+fortune-weather delivery request 20261213-1956 JST nonce=fw-20261213-1956-a
