@@ -61,16 +61,22 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add state/notices.json state/deliveries.json
-          if git diff --cached --quiet; then
-            echo "delivery state unchanged"
-          else
+          # 台帳は単一行JSONでprivate mainが高頻度更新されるため
+          # rebaseは常時競合する。自分の結果を退避し、origin最新
+          # 台帳へ機械mergeしてからcommit/pushする(競合時は再merge)。
+          cp state/deliveries.json /tmp/ours-deliveries.json
+          cp state/notices.json /tmp/ours-notices.json 2>/dev/null || echo '{}' > /tmp/ours-notices.json
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git checkout -B delivery-state origin/main
+            python3 scripts/post_all.py --merge-state /tmp/ours-deliveries.json /tmp/ours-notices.json
+            git add state/notices.json state/deliveries.json
+            if git diff --cached --quiet; then
+              echo "delivery state unchanged"
+              break
+            fi
             git commit -m "Fortune/weather delivery state [skip ci]"
-            for attempt in 1 2 3 4 5; do
-              if git push origin HEAD:main; then break; fi
-              if [ "$attempt" = 5 ]; then echo "push failed" >&2; exit 1; fi
-              git fetch origin main
-              git rebase origin/main
-              sleep $((attempt * 2))
-            done
-          fi
+            if git push origin HEAD:main; then break; fi
+            if [ "$attempt" = 5 ]; then echo "push failed" >&2; exit 1; fi
+            sleep $((attempt * 2))
+          done
