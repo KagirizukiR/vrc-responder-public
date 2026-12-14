@@ -63,4 +63,11 @@ jobs:
         working-directory: data
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_WEBHOOK_URL_MANAGEMENT: ${{ secrets.DISCORD_WEBHOOK_URL_MANAGEMENT }}
+          DISCORD_WEBHOOK_URL_ERROR: ${{ secrets.DISCORD_WEBHOOK_URL_ERROR }}
+          DISCORD_WEBHOOK_URL_DEBUG: ${{ secrets.DISCORD_WEBHOOK_URL_DEBUG }}
+          DISCORD_WEBHOOK_URL_LIBRARY_DEBUG: ${{ secrets.DISCORD_WEBHOOK_URL_LIBRARY_DEBUG }}
+          DISCORD_WEBHOOK_URL_OPERATION: ${{ secrets.DISCORD_WEBHOOK_URL_OPERATION }}
+          DISCORD_WEBHOOK_URL_FEEDBACK: ${{ secrets.DISCORD_WEBHOOK_URL_FEEDBACK }}
+          DISCORD_WEBHOOK_URL_AGENT_REPORT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_REPORT }}
         run: python3 scripts/bot_deliver.py --actions --repo .
