@@ -1,13 +1,12 @@
 name: ニュース配送（公開側）
-# 正経路=public Actions。webhook secret設定済みカテゴリはwebhook優先、未設定だけbot token。
-# private sparse checkout→scripts/bot_deliver.py --actionsがexactly-once(sha台帳+nonce+claim直前refresh)。
-# fortune/weatherはfortune-weather-delivery.yml担当。secrets: DISCORD_BOT_TOKEN, PRIVATE_REPO_TOKEN(contents:write)。
+# 正経路=public Actions。webhook設定済みはwebhook優先、未設定だけbot token。
+# private sparse→bot_deliver.py --actionsがexactly-once。fortune/weatherは別workflow。
 on:
   push: {branches: [main], paths: ["news-delivery-requests/**"]}
   schedule: [{cron: "*/5 * * * *"}]
   workflow_dispatch:
 permissions: {contents: read}
-concurrency: {group: news-delivery, cancel-in-progress: false}
+concurrency: {group: news-delivery}
 jobs:
   deliver:
     runs-on: ubuntu-latest
@@ -17,7 +16,6 @@ jobs:
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
-          fetch-depth: 1
           sparse-checkout: |
             state/deliveries.json
             state/notices.json
