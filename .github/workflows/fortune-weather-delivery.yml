@@ -1,12 +1,8 @@
 name: 時報・天気配送（公開側）
 
-# bot SEND権限なし403のため既存webhook経由で配送する。webhook
-# secretは新規登録せずDISCORD_BOT_TOKENで既存webhookを列挙
-# (無ければ作成)し、env secretがあれば優先。MANAGE_WEBHOOKS
-# 不可なら403が台帳へ記録される。secrets: DISCORD_BOT_TOKEN /
-# PRIVATE_REPO_TOKEN(いずれも既存)。列挙正本はpost_all
-# --slot-backfill(直近2日・カテゴリ別)。secret欠落も成功skip
-# にせず台帳へfailed記録しwatchdogが未達検出する。
+# bot SEND不可403のため既存webhook経由で配送(webhook secret
+# 新規登録なし、env secret優先)。列挙正本はpost_all
+# --slot-backfill。secret欠落も台帳へfailed記録する。
 
 on:
   schedule:
@@ -39,7 +35,6 @@ jobs:
             state
             scripts/post_all.py
             scripts/post_to_discord.py
-            scripts/delivery_watchdog.py
             scripts/delivery_state.py
             responder/scripts/egress_gateway.py
             responder/scripts/phase_timing.py
@@ -60,8 +55,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          # 台帳は単一行JSONで高頻度更新されrebaseは常時競合する
-          # ため、結果を退避しorigin最新台帳へ機械mergeする。
+          # 台帳は単一行JSONで競合するためorigin最新へ機械mergeする。
           cp state/deliveries.json /tmp/ours-deliveries.json
           cp state/notices.json /tmp/ours-notices.json 2>/dev/null || echo '{}' > /tmp/ours-notices.json
           for attempt in 1 2 3 4 5; do
