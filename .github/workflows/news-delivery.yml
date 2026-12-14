@@ -1,7 +1,7 @@
 name: ニュース配送（公開側）
 
-# 正経路: public Actions + bot token配送。webhook secretはpublicへ
-# 登録しない。private repoはデータ置き場としてsparse checkoutし、
+# 正経路: public Actions。webhook secret設定済みカテゴリはwebhook優先、
+# 未設定カテゴリだけbot token配送。private repoをsparse checkoutし、
 # 台帳claim→投稿→台帳commit-backをscripts/bot_deliver.py --actions
 # がexactly-once(sha台帳+nonce+claim直前refresh)で行う。
 # fortune/weatherはfortune-weather-delivery.ymlが配送する。
@@ -59,8 +59,31 @@ jobs:
         working-directory: data/scripts
         run: python3 -m unittest test_bot_deliver
 
-      - name: Deliver undelivered news via bot token
+      - name: Deliver undelivered news (webhook preferred)
         working-directory: data
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_WEBHOOK_URL_SOCIETY: ${{ secrets.DISCORD_WEBHOOK_URL_SOCIETY }}
+          DISCORD_WEBHOOK_URL_WORLD: ${{ secrets.DISCORD_WEBHOOK_URL_WORLD }}
+          DISCORD_WEBHOOK_URL_AVATAR: ${{ secrets.DISCORD_WEBHOOK_URL_AVATAR }}
+          DISCORD_WEBHOOK_URL_EVENT: ${{ secrets.DISCORD_WEBHOOK_URL_EVENT }}
+          DISCORD_WEBHOOK_URL_NEW: ${{ secrets.DISCORD_WEBHOOK_URL_NEW }}
+          DISCORD_WEBHOOK_URL_SALE: ${{ secrets.DISCORD_WEBHOOK_URL_SALE }}
+          DISCORD_WEBHOOK_URL_OFFICIAL: ${{ secrets.DISCORD_WEBHOOK_URL_OFFICIAL }}
+          DISCORD_WEBHOOK_URL_STATUS: ${{ secrets.DISCORD_WEBHOOK_URL_STATUS }}
+          DISCORD_WEBHOOK_URL_TECH: ${{ secrets.DISCORD_WEBHOOK_URL_TECH }}
+          DISCORD_WEBHOOK_URL_EVENT_SCHEDULE: ${{ secrets.DISCORD_WEBHOOK_URL_EVENT_SCHEDULE }}
+          DISCORD_WEBHOOK_URL_UPDATE: ${{ secrets.DISCORD_WEBHOOK_URL_UPDATE }}
+          DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
+          DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
+          DISCORD_WEBHOOK_URL_REPORT: ${{ secrets.DISCORD_WEBHOOK_URL_REPORT }}
+          DISCORD_WEBHOOK_URL_MANAGEMENT: ${{ secrets.DISCORD_WEBHOOK_URL_MANAGEMENT }}
+          DISCORD_WEBHOOK_URL_NOTE: ${{ secrets.DISCORD_WEBHOOK_URL_NOTE }}
+          DISCORD_WEBHOOK_URL_ERROR: ${{ secrets.DISCORD_WEBHOOK_URL_ERROR }}
+          DISCORD_WEBHOOK_URL_DEBUG: ${{ secrets.DISCORD_WEBHOOK_URL_DEBUG }}
+          DISCORD_WEBHOOK_URL_LIBRARY_DEBUG: ${{ secrets.DISCORD_WEBHOOK_URL_LIBRARY_DEBUG }}
+          DISCORD_WEBHOOK_URL_OPERATION: ${{ secrets.DISCORD_WEBHOOK_URL_OPERATION }}
+          DISCORD_WEBHOOK_URL_FEEDBACK: ${{ secrets.DISCORD_WEBHOOK_URL_FEEDBACK }}
+          DISCORD_WEBHOOK_URL_AGENT_REPORT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_REPORT }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python3 scripts/bot_deliver.py --actions --repo .

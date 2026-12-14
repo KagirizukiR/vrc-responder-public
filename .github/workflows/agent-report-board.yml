@@ -32,6 +32,7 @@ jobs:
           DISCORD_WEBHOOK_URL_AGENT_VOICEVOX: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_VOICEVOX }}
           DISCORD_WEBHOOK_URL_AGENT_GATE: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATE }}
           DISCORD_WEBHOOK_URL_MANAGEMENT: ${{ secrets.DISCORD_WEBHOOK_URL_MANAGEMENT }}
+          DISCORD_WEBHOOK_URL_AGENT_REPORT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_REPORT }}
         run: |
           s=data/responder/scripts/agent_report.py p=agent-report-requests/board.txt r="snapshot gateway voice gate"
           python3 $s --post-payload $p --post-roles $r
