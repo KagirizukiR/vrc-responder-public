@@ -1,5 +1,5 @@
 name: ニュース配送（公開側）
-# 正経路=public Actions。webhook設定済みはwebhook優先、未設定だけbot token。
+# 正経路=public Actions。全カテゴリwebhook名義のみ、bot代替なし。
 # private sparse→bot_deliver.py --actionsがexactly-once。fortune/weatherは別workflow。
 on:
   push: {branches: [main], paths: ["news-delivery-requests/**"]}
@@ -23,6 +23,10 @@ jobs:
             state/bot-deliver-last-summary.json
             state/resend-requests
             scripts/bot_deliver.py
+            scripts/bot_delivery_batch.py
+            scripts/bot_delivery_publish.py
+            scripts/bot_delivery_state.py
+            scripts/bot_delivery_transport.py
             scripts/test_bot_deliver.py
             scripts/post_all.py
             scripts/post_to_discord.py
@@ -32,12 +36,12 @@ jobs:
             responder/scripts/egress_gateway.py
             responder/scripts/phase_timing.py
             responder/scripts/publish_git.py
+            responder/scripts/module_contract.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - {working-directory: data/scripts, run: python3 -m unittest test_bot_deliver}
       - working-directory: data
         env:
-          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_WEBHOOK_URL_SOCIETY: ${{ secrets.DISCORD_WEBHOOK_URL_SOCIETY }}
           DISCORD_WEBHOOK_URL_WORLD: ${{ secrets.DISCORD_WEBHOOK_URL_WORLD }}
           DISCORD_WEBHOOK_URL_AVATAR: ${{ secrets.DISCORD_WEBHOOK_URL_AVATAR }}

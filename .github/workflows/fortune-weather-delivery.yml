@@ -1,7 +1,6 @@
 name: 時報・天気配送（公開側）
 
-# bot SEND不可403のため既存webhook経由で配送(webhook secret
-# 新規登録なし、env secret優先)。列挙正本はpost_all
+# webhook secret経由で配送。secret欠落時はbot代替へ落とさない。列挙正本はpost_all
 # --slot-backfill。secret欠落も台帳へfailed記録する。
 
 on:
@@ -44,7 +43,6 @@ jobs:
       - name: Post fortune/weather backlog
         working-directory: data
         env:
-          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
           DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
         run: python3 scripts/post_all.py --slot-backfill
