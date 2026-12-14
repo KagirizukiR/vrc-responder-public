@@ -4,11 +4,8 @@ on:
   push:
     branches: [main]
     paths: [token-transfer-requests/req.txt, token-transfer-requests/developer-req.txt]
-permissions:
-  contents: read
-concurrency:
-  group: token-transfer
-  cancel-in-progress: false
+permissions: {contents: read}
+concurrency: {group: token-transfer, cancel-in-progress: false}
 jobs:
   transfer:
     if: github.ref == 'refs/heads/main'
@@ -39,15 +36,13 @@ jobs:
             test -s "$pem"
             openssl pkey -pubin -in "$pem" -noout
             printf %s "$2" | openssl pkeyutl -encrypt -pubin -inkey "$pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0 > "$blob"
-            echo >> "$blob"
-            test -s "$blob"
-            git add "$blob"
+            echo >> "$blob"; test -s "$blob"; git add "$blob"
           }
-          for attempt in $(seq 1 30); do
+          for attempt in {1..30}; do
             git fetch -q origin main
             git reset -q --hard origin/main
             encrypt ruru "$RURU_TOKEN"
-            if [ -n "$DEV_TOKEN" ]; then encrypt developer "$DEV_TOKEN"; fi
+            [ -z "$DEV_TOKEN" ] || encrypt developer "$DEV_TOKEN"
             if git diff --cached --quiet; then echo "no changes"; exit 0; fi
             git commit -q -m "Token transfer [skip ci]"
             if git push -q origin HEAD:main; then echo "transfer committed"; exit 0; fi
