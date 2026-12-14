@@ -1,1 +1,1 @@
-news delivery request 2026-12-14T12:59:23+09:00 2026-12-14 12:15 slot undelivered watchdog no_record
+news delivery request 2026-12-14T14:07:24+09:00 2026-12-14 12:15 slot posting_stale retry after fix
