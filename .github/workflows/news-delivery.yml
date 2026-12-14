@@ -40,8 +40,15 @@ jobs:
           fetch-depth: 1
           sparse-checkout: |
             news
-            state
-            scripts
+            state/deliveries.json
+            state/notices.json
+            state/resend-requests
+            scripts/bot_deliver.py
+            scripts/test_bot_deliver.py
+            scripts/post_all.py
+            scripts/post_to_discord.py
+            scripts/delivery_state.py
+            scripts/delivery_confirmation.py
             responder/config.json
             responder/scripts/egress_gateway.py
             responder/scripts/phase_timing.py
@@ -51,10 +58,6 @@ jobs:
       - name: Test delivery logic
         working-directory: data/scripts
         run: python3 -m unittest test_bot_deliver
-
-      - name: Generate current weather slot file
-        working-directory: data
-        run: python3 scripts/weather_daily.py
 
       - name: Deliver undelivered news via bot token
         working-directory: data
