@@ -1,1 +1,1 @@
-news delivery request 2026-12-14T15:10:29.627709+00:00 candidates=10
+news delivery request 2026-12-14T15:31:02.671961+00:00 candidates=28
