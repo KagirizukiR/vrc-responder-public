@@ -20,7 +20,9 @@ jobs:
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
-          sparse-checkout: responder/scripts/agent_report.py
+          sparse-checkout: |
+            responder/scripts/agent_report.py
+            responder/scripts/egress_gateway.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - name: Post board via webhook
