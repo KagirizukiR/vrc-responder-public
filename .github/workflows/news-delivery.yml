@@ -1,39 +1,19 @@
 name: ニュース配送（公開側）
-
-# 正経路: public Actions。webhook secret設定済みカテゴリはwebhook優先、
-# 未設定カテゴリだけbot token配送。private repoをsparse checkoutし、
-# 台帳claim→投稿→台帳commit-backをscripts/bot_deliver.py --actions
-# がexactly-once(sha台帳+nonce+claim直前refresh)で行う。
-# fortune/weatherはfortune-weather-delivery.ymlが配送する。
-# trigger: request push(即時) + cron poll(5分、滞留回収) + 手動。
-#
-# Required secrets in THIS repo:
-#   DISCORD_BOT_TOKEN  - るるbot token
-#   PRIVATE_REPO_TOKEN - contents:write on KagirizukiR/vrc-news-discord
-
+# 正経路=public Actions。webhook secret設定済みカテゴリはwebhook優先、未設定だけbot token。
+# private sparse checkout→scripts/bot_deliver.py --actionsがexactly-once(sha台帳+nonce+claim直前refresh)。
+# fortune/weatherはfortune-weather-delivery.yml担当。secrets: DISCORD_BOT_TOKEN, PRIVATE_REPO_TOKEN(contents:write)。
 on:
-  push:
-    branches: [main]
-    paths:
-      - "news-delivery-requests/**"
-  schedule:
-    - cron: "*/5 * * * *"
+  push: {branches: [main], paths: ["news-delivery-requests/**"]}
+  schedule: [{cron: "*/5 * * * *"}]
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: news-delivery
-  cancel-in-progress: false
-
+permissions: {contents: read}
+concurrency: {group: news-delivery, cancel-in-progress: false}
 jobs:
   deliver:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout private data repo (sparse, shallow)
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
@@ -54,13 +34,8 @@ jobs:
             responder/scripts/phase_timing.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-
-      - name: Test delivery logic
-        working-directory: data/scripts
-        run: python3 -m unittest test_bot_deliver
-
-      - name: Deliver undelivered news (webhook preferred)
-        working-directory: data
+      - {working-directory: data/scripts, run: python3 -m unittest test_bot_deliver}
+      - working-directory: data
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_WEBHOOK_URL_SOCIETY: ${{ secrets.DISCORD_WEBHOOK_URL_SOCIETY }}

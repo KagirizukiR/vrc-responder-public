@@ -1,12 +1,9 @@
 name: 専任エージェント生存ボード
-# 定期報告はprivate Git経由を廃止。VM timer pushへ相乗りした
-# agent-report-requests/board.txt（最新版payload）をwebhook投稿する。
+# VM timer push相乗りのagent-report-requests/board.txtをwebhook投稿(private Git経由廃止)。
 on:
-  schedule:
-    - cron: "*/10 * * * *"
+  schedule: [{cron: "*/10 * * * *"}]
   workflow_dispatch:
-  push:
-    paths: [".github/workflows/agent-report-board.yml", "agent-report-requests/**"]
+  push: {paths: [".github/workflows/agent-report-board.yml", "agent-report-requests/**"]}
 permissions: {contents: read}
 concurrency: {group: agent-report-board}
 jobs:
@@ -25,8 +22,7 @@ jobs:
             responder/scripts/egress_gateway.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-      - name: Post board via webhook
-        env:
+      - env:
           DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT }}
           DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
           DISCORD_WEBHOOK_URL_AGENT_VOICEVOX: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_VOICEVOX }}
