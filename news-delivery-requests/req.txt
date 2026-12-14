@@ -1,1 +1,1 @@
-news delivery request 2026-12-14T14:20:24+09:00 2026-12-14 12:15 slot failed no_channel retry after bot_read fix
+news delivery request 2026-12-14T14:52:45+09:00 management reports 20261214-1435
