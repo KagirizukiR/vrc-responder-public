@@ -37,6 +37,7 @@ jobs:
             responder/scripts/phase_timing.py
             responder/scripts/publish_git.py
             responder/scripts/module_contract.py
+            responder/scripts/module_gate.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - {working-directory: data/scripts, run: python3 -m unittest test_bot_deliver}

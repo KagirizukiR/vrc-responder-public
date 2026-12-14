@@ -1,30 +1,18 @@
 name: 時報・天気配送（公開側）
-
-# webhook secret経由で配送。secret欠落時はbot代替へ落とさない。列挙正本はpost_all
-# --slot-backfill。secret欠落も台帳へfailed記録する。
-
+# webhook secret経由で配送。secret欠落時はbot代替へ落とさず台帳へfailed記録。
+# 列挙正本はpost_all --slot-backfill。
 on:
-  schedule:
-    - cron: "*/10 * * * *"
+  schedule: [{cron: "*/10 * * * *"}]
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ["news/fortune-weather-requests/**"]
-
-permissions:
-  contents: read
-
-concurrency:
-  group: fortune-weather-delivery
-  cancel-in-progress: false
-
+  push: {branches: [main], paths: ["news/fortune-weather-requests/**"]}
+permissions: {contents: read}
+concurrency: {group: fortune-weather-delivery}
 jobs:
   deliver:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout private data (sparse)
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
@@ -39,16 +27,12 @@ jobs:
             responder/scripts/phase_timing.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-
-      - name: Post fortune/weather backlog
-        working-directory: data
+      - working-directory: data
         env:
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
           DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
         run: python3 scripts/post_all.py --slot-backfill
-
-      - name: Commit delivery state back
-        if: always()
+      - if: always()
         working-directory: data
         run: |
           git config user.name "github-actions[bot]"
