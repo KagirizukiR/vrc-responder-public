@@ -22,6 +22,7 @@ jobs:
             state/deliveries.json
             state/notices.json
             state/delivery-candidate-index.json
+            state/bot-deliver-last-summary.json
             state/resend-requests
             scripts/bot_deliver.py
             scripts/test_bot_deliver.py
