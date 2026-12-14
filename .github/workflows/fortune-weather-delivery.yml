@@ -40,6 +40,7 @@ jobs:
             scripts/post_all.py
             scripts/post_to_discord.py
             scripts/delivery_watchdog.py
+            scripts/delivery_state.py
             responder/scripts/egress_gateway.py
             responder/scripts/phase_timing.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
