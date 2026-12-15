@@ -1,0 +1,47 @@
+name: private B接続probe
+# PRIVATE_B_REPO_TOKENがprivate B(vrc-ruru-private)を
+# checkoutできるかだけを確認する手動probe。schedule/pushでは
+# 起動せず、配送・データ書込は一切行わない。
+# 手順: Actionsタブ→左一覧「private B接続probe」→
+# 「Run workflow」→Branch: main→「Run workflow」ボタン→
+# 完了したrun→job「probe」→step「private B checkout確認」の
+# logに PRIVATE_B_PROBE_OK があれば登録完了。
+
+# PRIVATE_B_REPO_TOKEN登録(1つずつ):
+# 1 GitHub右上アイコン→Settings→左下Developer settings
+# 2 Personal access tokens→Fine-grained tokens→Generate new token
+# 3 Token name入力欄: ruru-private-b-actions-read
+# 4 Expirationで期限選択、Resource owner: KagirizukiR
+# 5 Repository access: Only select repositories→
+#   KagirizukiR/vrc-ruru-privateだけ選択
+# 6 Permissions→Repository permissions→Contents: Read-only
+# 7 Generate token→表示tokenをコピー
+# 8 本repo上部Settings→左Secrets and variables→Actions
+# 9 New repository secret→Name入力欄: PRIVATE_B_REPO_TOKEN
+# 10 Secret入力欄へtoken貼付→Add secret
+# 11 もう一方のpublic repoでも8-10を同Name・同tokenで実施
+# probe: Actions→private B接続probe→Run workflow→
+# Branch main→Run workflow→run→job probe→
+# step private B checkout確認のlogにPRIVATE_B_PROBE_OKで完了。
+on:
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout private B code (probe)
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-ruru-private
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder/scripts/repo_roots.py
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: private B checkout確認
+        run: |
+          test -f code/responder/scripts/repo_roots.py
+          echo "PRIVATE_B_PROBE_OK"
