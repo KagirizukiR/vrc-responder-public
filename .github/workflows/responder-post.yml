@@ -35,39 +35,8 @@ jobs:
         working-directory: data
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: |
-          shopt -s nullglob
-          FILES=(responder/outbox/*.json)
-          if [ ${#FILES[@]} -eq 0 ]; then
-            echo "No pending outbox files."
-            exit 0
-          fi
-          echo "Pending outbox files: ${FILES[*]}"
-          RESPONDER_REPO="$GITHUB_WORKSPACE/data" python3 responder/scripts/post_reply.py "${FILES[@]}"
-
+        run: python3 responder/scripts/actions_entry.py responder-post --repo .
       - name: Commit ledger and archive to the private repo
         if: always()
         working-directory: data
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          # responder/failed may not exist yet in the checkout (it is
-          # created lazily by post_reply.py). `git add` on a missing
-          # pathspec is fatal -- create the directories first.
-          mkdir -p responder/state responder/posted responder/failed responder/outbox
-          git add responder/state responder/posted responder/failed responder/outbox
-          if git diff --cached --quiet; then
-            echo "responder state unchanged"
-          else
-            git commit -m "Responder ledger update [skip ci]"
-            # Explicit remote/branch (the data checkout may have no
-            # upstream; plain pull failed on 2026-12-07), retried
-            # with rebase because private main has frequent writers.
-            for attempt in 1 2 3 4 5; do
-              if git push origin HEAD:main; then break; fi
-              if [ "$attempt" = 5 ]; then echo "commit-back push failed after 5 attempts" >&2; exit 1; fi
-              git fetch origin main
-              git rebase origin/main
-              sleep 1
-            done
-          fi
+        run: python3 responder/scripts/actions_entry.py commit-back --repo . --message "Responder ledger update [skip ci]" --attempts 5 --mkdir responder/state --mkdir responder/posted --mkdir responder/failed --mkdir responder/outbox responder/state responder/posted responder/failed responder/outbox

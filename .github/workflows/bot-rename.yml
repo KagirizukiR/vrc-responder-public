@@ -1,0 +1,37 @@
+name: Bot名変更（単発）
+
+# 実行本体=private responder/scripts/actions_entry.py(d4.actions)。
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "bot-rename-requests/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bot-rename
+  cancel-in-progress: false
+
+jobs:
+  rename:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          sparse-checkout: |
+            responder/scripts/actions_entry.py
+            responder/scripts/egress_gateway.py
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: python3 data/responder/scripts/actions_entry.py bot-rename --out bot-rename-result.json
+      - run: python3 data/responder/scripts/actions_entry.py commit-back --repo . --message "Bot rename result" --attempts 5 --sleep 2 --backoff bot-rename-result.json

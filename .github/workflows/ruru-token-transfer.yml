@@ -19,34 +19,11 @@ jobs:
           fetch-depth: 1
           sparse-checkout: |
             responder/state
+            responder/scripts/actions_entry.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - working-directory: data
         env:
           RURU_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DEV_TOKEN: ${{ secrets.DISCORD_DEVELOPER_BOT_TOKEN }}
-        run: |
-          set -eu
-          test -n "$RURU_TOKEN"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          encrypt() {
-            pem="responder/state/$1-token-transfer-request.pem"
-            blob="responder/state/$1-token-transfer.bin.b64"
-            test -s "$pem"
-            openssl pkey -pubin -in "$pem" -noout
-            printf %s "$2" | openssl pkeyutl -encrypt -pubin -inkey "$pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0 > "$blob"
-            echo >> "$blob"; test -s "$blob"; git add "$blob"
-          }
-          for attempt in {1..30}; do
-            git fetch -q origin main
-            git reset -q --hard origin/main
-            encrypt ruru "$RURU_TOKEN"
-            [ -z "$DEV_TOKEN" ] || encrypt developer "$DEV_TOKEN"
-            if git diff --cached --quiet; then echo "no changes"; exit 0; fi
-            git commit -q -m "Token transfer [skip ci]"
-            if git push -q origin HEAD:main; then echo "transfer committed"; exit 0; fi
-            sleep 2
-          done
-          echo "transfer push failed after 30 attempts" >&2
-          exit 1
+        run: python3 responder/scripts/actions_entry.py token-transfer --repo .

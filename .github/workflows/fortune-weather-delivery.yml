@@ -5,7 +5,7 @@ name: 時報・天気配送（公開側）
 on:
   schedule: [{cron: "*/10 * * * *"}]
   workflow_dispatch:
-  push: {branches: [main], paths: ["fortune-weather-requests/**"]}
+  push: {branches: [main], paths: ["news/fortune-weather-requests/**"]}
 permissions: {contents: read}
 concurrency: {group: fortune-weather-delivery}
 jobs:
@@ -25,6 +25,7 @@ jobs:
             scripts/post_to_discord.py
             scripts/delivery_state.py
             responder/scripts/egress_gateway.py
+            responder/scripts/actions_entry.py
             responder/scripts/phase_timing.py
             responder/config.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
@@ -37,23 +38,4 @@ jobs:
         run: python3 scripts/post_all.py --slot-backfill
       - if: always()
         working-directory: data
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          # 台帳は単一行JSONで競合するためorigin最新へ機械mergeする。
-          cp state/deliveries.json /tmp/ours-deliveries.json
-          cp state/notices.json /tmp/ours-notices.json 2>/dev/null || echo '{}' > /tmp/ours-notices.json
-          for attempt in 1 2 3 4 5; do
-            git fetch origin main
-            git checkout -B delivery-state origin/main
-            python3 scripts/post_all.py --merge-state /tmp/ours-deliveries.json /tmp/ours-notices.json
-            git add state/notices.json state/deliveries.json
-            if git diff --cached --quiet; then
-              echo "delivery state unchanged"
-              break
-            fi
-            git commit -m "Fortune/weather delivery state [skip ci]"
-            if git push origin HEAD:main; then break; fi
-            if [ "$attempt" = 5 ]; then echo "push failed" >&2; exit 1; fi
-            sleep $((attempt * 2))
-          done
+        run: python3 responder/scripts/actions_entry.py fortune-state --repo .
