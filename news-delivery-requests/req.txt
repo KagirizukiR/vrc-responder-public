@@ -1,1 +1,1 @@
-news delivery request 2026-12-15T21:26:25.414656+00:00 candidates=3
+news delivery request 2026-12-16T07:04:25+09:00 public-B thinning verification
