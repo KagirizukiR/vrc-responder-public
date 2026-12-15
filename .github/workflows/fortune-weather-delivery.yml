@@ -24,6 +24,7 @@ jobs:
           ref: main
           sparse-checkout: |
             scripts/post_all.py
+            scripts/weather_daily.py
             scripts/post_to_discord.py
             scripts/delivery_state.py
             responder/scripts/egress_gateway.py
@@ -49,7 +50,9 @@ jobs:
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
           DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: python3 $RURU_CODE_ROOT/scripts/post_all.py --slot-backfill
+        run: |
+          python3 $RURU_CODE_ROOT/scripts/weather_daily.py --repo $RURU_DATA_ROOT
+          python3 $RURU_CODE_ROOT/scripts/post_all.py --slot-backfill
       - if: always()
         working-directory: data
         run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py fortune-state --repo $RURU_DATA_ROOT
