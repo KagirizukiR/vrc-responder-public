@@ -12,8 +12,28 @@ jobs:
   deliver:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      RURU_CODE_ROOT: ${{ github.workspace }}/code
+      RURU_DATA_ROOT: ${{ github.workspace }}/data
+      RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout private B code
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-ruru-private
+          ref: main
+          sparse-checkout: |
+            scripts/post_all.py
+            scripts/post_to_discord.py
+            scripts/delivery_state.py
+            responder/scripts/egress_gateway.py
+            responder/scripts/actions_entry.py
+            responder/scripts/phase_timing.py
+            responder/scripts/repo_roots.py
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: Checkout private A data
+        uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
@@ -21,12 +41,6 @@ jobs:
             news/fortune
             news/weather
             state
-            scripts/post_all.py
-            scripts/post_to_discord.py
-            scripts/delivery_state.py
-            responder/scripts/egress_gateway.py
-            responder/scripts/actions_entry.py
-            responder/scripts/phase_timing.py
             responder/config.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
@@ -35,7 +49,7 @@ jobs:
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
           DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: python3 scripts/post_all.py --slot-backfill
+        run: python3 $RURU_CODE_ROOT/scripts/post_all.py --slot-backfill
       - if: always()
         working-directory: data
-        run: python3 responder/scripts/actions_entry.py fortune-state --repo .
+        run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py fortune-state --repo $RURU_DATA_ROOT

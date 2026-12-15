@@ -20,13 +20,13 @@ jobs:
       - name: private本体code取得(sparse)
         uses: actions/checkout@v4
         with:
-          repository: KagirizukiR/vrc-news-discord
+          repository: KagirizukiR/vrc-ruru-private
           ref: main
           fetch-depth: 1
           sparse-checkout: |
             voice-node
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          path: private
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
       - name: pending選択
         id: pending
         run: |
@@ -44,8 +44,8 @@ jobs:
         if: hashFiles('/tmp/pending.txt') != ''
         uses: actions/cache@v4
         with:
-          path: private/voice-node/node_modules
-          key: voice-node-npm-${{ hashFiles('private/voice-node/package-lock.json') }}
+          path: code/voice-node/node_modules
+          key: voice-node-npm-${{ hashFiles('code/voice-node/package-lock.json') }}
       - name: VOICEVOX cache
         uses: actions/cache@v4
         with:
@@ -60,15 +60,15 @@ jobs:
         run: |
           set -x
           if [ ! -s /tmp/pending.txt ]; then echo "nothing" | tee /tmp/voice.log; exit 0; fi
-          if [ ! -d private/voice-node/node_modules ]; then (cd private/voice-node && npm ci --no-audit --no-fund); fi
+          if [ ! -d code/voice-node/node_modules ]; then (cd code/voice-node && npm ci --no-audit --no-fund); fi
           WAVS=""
           while read -r id || [ -n "$id" ]; do
-            PYTHONPATH=/tmp/voicevox/pylib python3 private/voice-node/tts.py \
+            PYTHONPATH=/tmp/voicevox/pylib python3 code/voice-node/tts.py \
               /tmp/voicevox/runtime "voice-requests/queue/$id.txt" "/tmp/$id.wav"
             WAVS="$WAVS /tmp/$id.wav"
           done < /tmp/pending.txt
           set -o pipefail
-          (cd private/voice-node && node speak.mjs $WAVS) 2>&1 | tee /tmp/voice.log
+          (cd code/voice-node && node speak.mjs $WAVS) 2>&1 | tee /tmp/voice.log
       - name: 台帳書き戻し
         if: always()
         run: |

@@ -11,19 +11,34 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      RURU_CODE_ROOT: ${{ github.workspace }}/code
+      RURU_DATA_ROOT: ${{ github.workspace }}/data
+      RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout private B code
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-ruru-private
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder/scripts/actions_entry.py
+            responder/scripts/repo_roots.py
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: Checkout private A data
+        uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           fetch-depth: 1
           sparse-checkout: |
             responder/state
-            responder/scripts/actions_entry.py
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - working-directory: data
         env:
           RURU_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DEV_TOKEN: ${{ secrets.DISCORD_DEVELOPER_BOT_TOKEN }}
-        run: python3 responder/scripts/actions_entry.py token-transfer --repo .
+        run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py token-transfer --repo $RURU_DATA_ROOT

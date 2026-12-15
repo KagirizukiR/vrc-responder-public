@@ -27,20 +27,20 @@ jobs:
       - name: private本体code取得(sparse)
         uses: actions/checkout@v4
         with:
-          repository: KagirizukiR/vrc-news-discord
+          repository: KagirizukiR/vrc-ruru-private
           ref: main
           fetch-depth: 1
           sparse-checkout: |
             voice-node
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          path: private
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
 
       - name: node_modules cache
         id: npm-cache
         uses: actions/cache@v4
         with:
-          path: private/voice-node/node_modules
-          key: voice-node-npm-${{ hashFiles('private/voice-node/package-lock.json') }}
+          path: code/voice-node/node_modules
+          key: voice-node-npm-${{ hashFiles('code/voice-node/package-lock.json') }}
 
       # VOICEVOX CORE一式(wheel+onnxruntime+辞書+0.vvm、約180MB)をcache。
       # 声=雨晴はう style10(大人しめ)。春日部つむぎは同一0.vvm内style8。
@@ -60,7 +60,7 @@ jobs:
           if [ "${{ steps.npm-cache.outputs.cache-hit }}" = "true" ]; then
             echo 0 > /tmp/npm.exit; echo cached > /tmp/npm.log; NPM_PID=""
           else
-            (cd private/voice-node && npm ci --no-audit --no-fund > /tmp/npm.log 2>&1; echo $? > /tmp/npm.exit) &
+            (cd code/voice-node && npm ci --no-audit --no-fund > /tmp/npm.log 2>&1; echo $? > /tmp/npm.exit) &
             NPM_PID=$!
           fi
           if [ "${{ steps.vv-cache.outputs.cache-hit }}" != "true" ]; then
@@ -96,9 +96,9 @@ jobs:
         run: |
           T0=$(date +%s)
           rm -f /tmp/speech.wav
-          (cd private/voice-node && node speak.mjs /tmp/speech.wav) > /tmp/voice.log 2>&1 &
+          (cd code/voice-node && node speak.mjs /tmp/speech.wav) > /tmp/voice.log 2>&1 &
           SPEAK_PID=$!
-          PYTHONPATH=/tmp/voicevox/pylib python3 private/voice-node/tts.py \
+          PYTHONPATH=/tmp/voicevox/pylib python3 code/voice-node/tts.py \
             /tmp/voicevox/runtime voice-requests/test.txt /tmp/speech.wav \
             | tee /tmp/tts.log
           echo "tts_wall_sec=$(( $(date +%s) - T0 ))" | tee -a /tmp/tts.log

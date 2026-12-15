@@ -19,15 +19,33 @@ jobs:
   post:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      RURU_CODE_ROOT: ${{ github.workspace }}/code
+      RURU_DATA_ROOT: ${{ github.workspace }}/data
+      RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
-      - name: Checkout private data repo
+      - name: Checkout private B code
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-ruru-private
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder/scripts
+            responder/module_registry.json
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: Checkout private A data
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            responder
+            responder/**
+            !responder/scripts/**
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
 
@@ -35,8 +53,8 @@ jobs:
         working-directory: data
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: python3 responder/scripts/actions_entry.py responder-post --repo .
+        run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py responder-post --repo $RURU_DATA_ROOT
       - name: Commit ledger and archive to the private repo
         if: always()
         working-directory: data
-        run: python3 responder/scripts/actions_entry.py commit-back --repo . --message "Responder ledger update [skip ci]" --attempts 5 --mkdir responder/state --mkdir responder/posted --mkdir responder/failed --mkdir responder/outbox responder/state responder/posted responder/failed responder/outbox
+        run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py commit-back --repo $RURU_DATA_ROOT --message "Responder ledger update [skip ci]" --attempts 5 --mkdir responder/state --mkdir responder/posted --mkdir responder/failed --mkdir responder/outbox responder/state responder/posted responder/failed responder/outbox

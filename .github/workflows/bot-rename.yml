@@ -24,14 +24,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          repository: KagirizukiR/vrc-news-discord
+          repository: KagirizukiR/vrc-ruru-private
           ref: main
           sparse-checkout: |
             responder/scripts/actions_entry.py
             responder/scripts/egress_gateway.py
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          path: data
+            responder/scripts/repo_roots.py
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
       - env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: python3 data/responder/scripts/actions_entry.py bot-rename --out bot-rename-result.json
-      - run: python3 data/responder/scripts/actions_entry.py commit-back --repo . --message "Bot rename result" --attempts 5 --sleep 2 --backoff bot-rename-result.json
+        run: RURU_CODE_ROOT=$GITHUB_WORKSPACE/code python3 code/responder/scripts/actions_entry.py bot-rename --out bot-rename-result.json
+      - run: RURU_CODE_ROOT=$GITHUB_WORKSPACE/code python3 code/responder/scripts/actions_entry.py commit-back --repo . --message "Bot rename result" --attempts 5 --sleep 2 --backoff bot-rename-result.json

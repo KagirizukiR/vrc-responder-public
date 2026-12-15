@@ -15,18 +15,19 @@ jobs:
         with: {sparse-checkout: agent-report-requests/board.txt}
       - uses: actions/checkout@v4
         with:
-          repository: KagirizukiR/vrc-news-discord
+          repository: KagirizukiR/vrc-ruru-private
           ref: main
           sparse-checkout: |
             responder/scripts/agent_report.py
             responder/scripts/actions_entry.py
             responder/scripts/egress_gateway.py
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          path: data
+            responder/scripts/repo_roots.py
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
       - env:
           DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_SNAPSHOT }}
           DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
           DISCORD_WEBHOOK_URL_AGENT_VOICEVOX: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_VOICEVOX }}
           DISCORD_WEBHOOK_URL_AGENT_GATE: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATE }}
           DISCORD_WEBHOOK_URL_MANAGEMENT: ${{ secrets.DISCORD_WEBHOOK_URL_MANAGEMENT }}
-        run: python3 data/responder/scripts/actions_entry.py agent-board --repo data --payload agent-report-requests/board.txt
+        run: RURU_CODE_ROOT=$GITHUB_WORKSPACE/code python3 code/responder/scripts/actions_entry.py agent-board --repo code --payload agent-report-requests/board.txt

@@ -12,17 +12,17 @@ jobs:
   deliver:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      RURU_CODE_ROOT: ${{ github.workspace }}/code
+      RURU_DATA_ROOT: ${{ github.workspace }}/data
+      RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout private B code
+        uses: actions/checkout@v4
         with:
-          repository: KagirizukiR/vrc-news-discord
+          repository: KagirizukiR/vrc-ruru-private
           ref: main
           sparse-checkout: |
-            state/deliveries.json
-            state/notices.json
-            state/delivery-candidate-index.json
-            state/bot-deliver-last-summary.json
-            state/resend-requests
             scripts/bot_deliver.py
             scripts/bot_delivery_batch.py
             scripts/bot_delivery_publish.py
@@ -33,15 +33,33 @@ jobs:
             scripts/post_to_discord.py
             scripts/delivery_state.py
             scripts/delivery_confirmation.py
-            responder/config.json
             responder/scripts/egress_gateway.py
             responder/scripts/phase_timing.py
             responder/scripts/publish_git.py
             responder/scripts/module_contract.py
             responder/scripts/module_gate.py
+            responder/scripts/repo_roots.py
+            responder/scripts/component_contract.py
+            scripts/delivery_summary.py
+            responder/scripts/watchdog_log.py
+            responder/scripts/webhook_structure.py
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: Checkout private A data
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          sparse-checkout: |
+            state/deliveries.json
+            state/notices.json
+            state/delivery-candidate-index.json
+            state/bot-deliver-last-summary.json
+            state/resend-requests
+            responder/config.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-      - {working-directory: data/scripts, run: python3 -m unittest test_bot_deliver}
+      - {working-directory: code/scripts, run: python3 -m unittest test_bot_deliver}
       - working-directory: data
         env:
           DISCORD_WEBHOOK_URL_SOCIETY: ${{ secrets.DISCORD_WEBHOOK_URL_SOCIETY }}
@@ -69,4 +87,4 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_WEBHOOK_URL_TREND: ${{ secrets.DISCORD_WEBHOOK_URL_TREND }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: python3 scripts/bot_deliver.py --actions --repo .
+        run: python3 $RURU_CODE_ROOT/scripts/bot_deliver.py --actions --repo $RURU_DATA_ROOT

@@ -19,17 +19,34 @@ jobs:
     env:
       MODE: ${{ inputs.mode }}
       OUTPUT_OPTION: ${{ inputs.output_option }}
+      RURU_CODE_ROOT: ${{ github.workspace }}/code
+      RURU_DATA_ROOT: ${{ github.workspace }}/data
+      RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
-      - name: Checkout private data
+      - name: Checkout private B code
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-ruru-private
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            responder/scripts
+            responder/module_registry.json
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: Checkout private A data
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            responder
+            responder/**
+            !responder/scripts/**
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - name: Compute decision and commit back
         working-directory: data
-        run: python3 responder/scripts/actions_entry.py decision --repo . --mode "$MODE" --output-option "$OUTPUT_OPTION"
+        run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py decision --repo $RURU_DATA_ROOT --mode "$MODE" --output-option "$OUTPUT_OPTION"

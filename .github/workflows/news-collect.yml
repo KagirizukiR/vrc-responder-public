@@ -14,8 +14,10 @@ name: VRChatニュース収集（公開側）
 # direct-browsing fallback when the snapshot is stale or incomplete.
 #
 # Required secret in THIS repo:
+#   PRIVATE_B_REPO_TOKEN - fine-grained PAT, contents:read on
+#                        KagirizukiR/vrc-ruru-private ONLY (code)
 #   PRIVATE_REPO_TOKEN - fine-grained PAT, contents:write on
-#                        KagirizukiR/vrc-news-discord ONLY
+#                        KagirizukiR/vrc-news-discord ONLY (data)
 
 on:
   push:
@@ -38,15 +40,31 @@ jobs:
   collect:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      RURU_CODE_ROOT: ${{ github.workspace }}/code
+      RURU_DATA_ROOT: ${{ github.workspace }}/data
+      RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
-      - name: Checkout private code+data repo (sparse)
+      - name: Checkout private B code (sparse)
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-ruru-private
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            news-collector/scripts
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: Checkout private A data (sparse)
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           fetch-depth: 1
           sparse-checkout: |
-            news-collector
+            news-collector/latest.json
+            news-collector/latest.md
+            news-collector/state.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
 
@@ -78,14 +96,14 @@ jobs:
 
       - name: Test collector parsers and filters
         if: steps.gate.outputs.skip != 'true'
-        working-directory: data/news-collector/scripts
+        working-directory: code/news-collector/scripts
         run: python3 -m unittest -v test_collect_news.py
 
       - name: Collect and mechanically filter candidates
         if: steps.gate.outputs.skip != 'true'
         run: |
-          python3 data/news-collector/scripts/collect_news.py \
-            --config data/news-collector/scripts/sources.json \
+          python3 code/news-collector/scripts/collect_news.py \
+            --config code/news-collector/scripts/sources.json \
             --data-dir data/news-collector \
             --trigger "${{ github.event_name }}"
 

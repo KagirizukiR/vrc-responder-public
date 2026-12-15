@@ -23,19 +23,29 @@ jobs:
       - name: private本体code取得(sparse)
         uses: actions/checkout@v4
         with:
-          repository: KagirizukiR/vrc-news-discord
+          repository: KagirizukiR/vrc-ruru-private
           ref: main
           fetch-depth: 1
           sparse-checkout: |
             voice-node
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: 公開証明書のみprivate Aから取得(コード経由なし)
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          sparse-checkout: |
+            voice-node/listen-cert.pem
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          path: private
+          path: data
       - name: node_modules cache
         id: npm-cache
         uses: actions/cache@v4
         with:
-          path: private/voice-node/node_modules
-          key: voice-node-npm-${{ hashFiles('private/voice-node/package-lock.json') }}
+          path: code/voice-node/node_modules
+          key: voice-node-npm-${{ hashFiles('code/voice-node/package-lock.json') }}
       - name: STTモデル cache
         id: stt-cache
         uses: actions/cache@v4
@@ -51,7 +61,7 @@ jobs:
         run: |
           set -e
           if [ "${{ steps.npm-cache.outputs.cache-hit }}" != "true" ]; then
-            (cd private/voice-node && npm ci --no-audit --no-fund) & NPM_PID=$!
+            (cd code/voice-node && npm ci --no-audit --no-fund) & NPM_PID=$!
           fi
           pip install -q "sherpa-onnx==2.0.4" & PIP_PID=$!
           if [ "${{ steps.stt-cache.outputs.cache-hit }}" != "true" ]; then
@@ -81,10 +91,10 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           mkdir -p /tmp/voice_inbox
           rm -f /tmp/listen.done
-          (cd private/voice-node && node listen.mjs /tmp/voice_inbox "$SECONDS_REQ") > /tmp/listen.log 2>&1 &
+          (cd code/voice-node && node listen.mjs /tmp/voice_inbox "$SECONDS_REQ") > /tmp/listen.log 2>&1 &
           LISTEN_PID=$!
-          python3 private/voice-node/collect.py --inbox /tmp/voice_inbox \
-            --cert private/voice-node/listen-cert.pem --done-file /tmp/listen.done \
+          python3 code/voice-node/collect.py --inbox /tmp/voice_inbox \
+            --cert data/voice-node/listen-cert.pem --done-file /tmp/listen.done \
             --flush-sec "$FLUSH_SEC" --workers 2 --threads 2 \
             --listen-log /tmp/listen.log --push &
           COLLECT_PID=$!
