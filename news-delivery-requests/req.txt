@@ -1,1 +1,1 @@
-news delivery request 2026-12-15T06:57:29.815450+00:00 candidates=10 report-chain
+news delivery request 2026-12-15T07:15:40.619720+00:00 candidates=17
