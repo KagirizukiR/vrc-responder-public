@@ -1,9 +1,6 @@
-# Data must never land in this public repo.
-responder/inbox/
-responder/recent/
-responder/state/
-responder/outbox/
-responder/posted/
-responder/failed/
-responder/config.json
+# 本体・生成物・logはprivate単一正本。publicへ複製しない。
+news/
+responder/
+voice-node/
+news-collector/
 *.log

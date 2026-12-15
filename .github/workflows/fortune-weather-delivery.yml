@@ -5,7 +5,7 @@ name: 時報・天気配送（公開側）
 on:
   schedule: [{cron: "*/10 * * * *"}]
   workflow_dispatch:
-  push: {branches: [main], paths: ["news/fortune-weather-requests/**"]}
+  push: {branches: [main], paths: ["fortune-weather-requests/**"]}
 permissions: {contents: read}
 concurrency: {group: fortune-weather-delivery}
 jobs:
