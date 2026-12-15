@@ -1,1 +1,1 @@
-news delivery request 2026-12-15T05:30:18.823479+00:00 candidates=50
+news delivery request 2026-12-15T05:48:26.131866+00:00 candidates=3 trend-self-provision-recovery
