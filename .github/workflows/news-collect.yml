@@ -1,8 +1,8 @@
 name: VRChatニュース収集（公開側）
 
-# Mechanical pre-collection for the VRChat news worker. This PUBLIC repo
-# holds code only; candidate snapshots and the ledger are committed to the
-# PRIVATE data repo. The collector uses public APIs/RSS feeds and a small
+# Mechanical pre-collection for the VRChat news worker. 本体code
+# (news-collector/scripts)もsnapshot/ledgerもPRIVATE単一正本。
+# This PUBLIC repo is a thin Actions shell only (sparse checkout実行). The collector uses public APIs/RSS feeds and a small
 # number of public listing pages, filters old/irrelevant metadata, and does
 # no editorial judgment.
 #
@@ -39,14 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout code (this public repo)
-        uses: actions/checkout@v4
-        with:
-          path: code
-          sparse-checkout: |
-            news/scripts
-
-      - name: Checkout private data repo
+      - name: Checkout private code+data repo (sparse)
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
@@ -85,14 +78,14 @@ jobs:
 
       - name: Test collector parsers and filters
         if: steps.gate.outputs.skip != 'true'
-        working-directory: code/news/scripts
+        working-directory: data/news-collector/scripts
         run: python3 -m unittest -v test_collect_news.py
 
       - name: Collect and mechanically filter candidates
         if: steps.gate.outputs.skip != 'true'
         run: |
-          python3 code/news/scripts/collect_news.py \
-            --config code/news/scripts/sources.json \
+          python3 data/news-collector/scripts/collect_news.py \
+            --config data/news-collector/scripts/sources.json \
             --data-dir data/news-collector \
             --trigger "${{ github.event_name }}"
 
