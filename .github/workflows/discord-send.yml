@@ -1,0 +1,93 @@
+name: Discord送信（送信のみ・fallback）
+
+# 管轄: primaryはVM direct_post（最速、Actionsは構造上勝てない）。
+# ここはVM egress障害時のfallback/再送専用口。新規repoは作らない:
+# Public BにDISCORD_BOT_TOKEN/PRIVATE_REPO_TOKEN/
+# PRIVATE_B_REPO_TOKEN secret、transport、allowlistが既にあり、
+# repoを増やしてもrunner起動は速くならずsecret複製だけ増える。
+# payloadはchannel_id/reply_to/text/nonce/lane/target_idのみ。
+# 人格・core packet・ライブラリ・記憶・private codeは運ばない。
+# 送信はprivate B egress_gateway単一経路、nonce必須
+# (enforce_nonceで数分内の再送は既存messageを返し二重投稿なし)。
+# trigger比較:
+# - repository_dispatch: payloadがrepo/logに残らず最速だが、
+#   VMにGitHub PATが無い現状ではVMから叩けない(PAT導入が前提)。
+# - workflow_dispatch: 手動spare。inputsはpublic run画面に見える。
+# - push(post-requests/send/*.json): VMのgit transportで叩けるが
+#   payloadがpublic履歴に残るため実返信文は禁止。テスト/
+#   公開前提文のみ。実返信fallbackはprivate A outbox sweep
+#   (responder-post)かrepository_dispatchを使う。
+# push payloadは送信後に消費commitで削除する(残すと次回sweepで
+# nonce窓外再送=二重投稿)。削除commitは[skip ci]で再triggerしない。
+on:
+  repository_dispatch:
+    types: [discord-send]
+  workflow_dispatch:
+    inputs:
+      channel_id: {required: true, type: string}
+      reply_to: {required: false, type: string, default: ""}
+      target_id: {required: false, type: string, default: ""}
+      text: {required: true, type: string}
+      nonce: {required: true, type: string}
+      lane: {required: false, type: string, default: primary}
+  push:
+    branches: [main]
+    paths: ["post-requests/send/*.json"]
+
+permissions:
+  contents: write
+
+# 同一nonceは直列化、別nonceは並列。push sweepは単一groupで
+# 全payloadを掃くためpending置換されても取りこぼさない。
+concurrency:
+  group: discord-send-${{ github.event.client_payload.nonce || inputs.nonce || 'push-sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RURU_CODE_ROOT: ${{ github.workspace }}/code
+      RURU_DATA_ROOT: ${{ github.workspace }}/data
+      RESPONDER_REPO: ${{ github.workspace }}/data
+    steps:
+      - name: Checkout public B (push payload消費用)
+        if: github.event_name == 'push'
+        uses: actions/checkout@v4
+      - name: Checkout private B code (送信3fileのみ)
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-ruru-private
+          ref: main
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            responder/scripts/actions_entry.py
+            responder/scripts/repo_roots.py
+            responder/scripts/egress_gateway.py
+          token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
+          path: code
+      - name: Checkout private A config (宛先allowlistのみ)
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            responder/config.json
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Send (dispatch payload)
+        if: github.event_name != 'push'
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_SEND_PAYLOAD: ${{ toJSON(github.event.client_payload || inputs) }}
+        run: python3 code/responder/scripts/actions_entry.py discord-send --repo data
+      - name: Send (push payload sweep + consume)
+        if: github.event_name == 'push'
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: python3 code/responder/scripts/actions_entry.py discord-send --repo data --payload-dir post-requests/send --public-repo .
