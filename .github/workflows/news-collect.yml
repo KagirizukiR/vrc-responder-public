@@ -1,41 +1,19 @@
 name: VRChatニュース収集（公開側）
-
-# Mechanical pre-collection for the VRChat news worker. 本体code
-# (news-collector/scripts)もsnapshot/ledgerもPRIVATE単一正本。
-# This PUBLIC repo is a thin Actions shell only (sparse checkout実行). The collector uses public APIs/RSS feeds and a small
-# number of public listing pages, filters old/irrelevant metadata, and does
-# no editorial judgment.
-#
-# Primary trigger: the VM hook pushes a rotating request file under
-# news-collect-requests/ about 90 minutes before each 3-hourly news slot.
-# The schedule below is insurance for VM/hook downtime and is set to the
-# same nominal times (01:45/04:45/.../22:45 JST = 16:45/19:45/.../13:45 UTC).
-# GitHub schedule delay is acceptable because the news worker also has a
-# direct-browsing fallback when the snapshot is stale or incomplete.
-#
-# Required secret in THIS repo:
-#   PRIVATE_B_REPO_TOKEN - fine-grained PAT, contents:read on
-#                        KagirizukiR/vrc-ruru-private ONLY (code)
-#   PRIVATE_REPO_TOKEN - fine-grained PAT, contents:write on
-#                        KagirizukiR/vrc-news-discord ONLY (data)
-
+# 本体codeはprivate B、snapshot/ledgerはprivate A単一正本。
+# public Bは薄いActions実行面のみ(checkout/secret注入/1行起動)。
+# Primary trigger: VM hookがnews-collect-requests/へpush。
+# scheduleはVM/hook停止時の保険(01:45/04:45/.../22:45 JST)。
+# Required secrets: PRIVATE_B_REPO_TOKEN(code read),
+# PRIVATE_REPO_TOKEN(data write)。
 on:
   push:
-    branches:
-      - main
-    paths:
-      - "news-collect-requests/**"
+    branches: [main]
+    paths: ["news-collect-requests/**"]
   schedule:
     - cron: "45 1,4,7,10,13,16,19,22 * * *"
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: news-collector
-  cancel-in-progress: false
-
+permissions: {contents: read}
+concurrency: {group: news-collector, cancel-in-progress: false}
 jobs:
   collect:
     runs-on: ubuntu-latest
@@ -51,8 +29,11 @@ jobs:
           repository: KagirizukiR/vrc-ruru-private
           ref: main
           fetch-depth: 1
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            news-collector/scripts
+            news-collector/scripts/**
+            responder/scripts/actions_entry.py
+            responder/scripts/repo_roots.py
           token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
           path: code
       - name: Checkout private A data (sparse)
@@ -67,66 +48,18 @@ jobs:
             news-collector/state.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-
-      # Insurance gate: schedule runs at the same nominal time
-      # as the hook push; if the hook already collected within
-      # the hour, skip the duplicate collect/commit entirely.
+      # schedule保険runがhook収集直後なら重複収集をskipする。
       - name: Insurance gate (skip duplicate schedule run)
         id: gate
         if: github.event_name == 'schedule'
-        run: |
-          python3 - <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-          skip = "false"
-          try:
-              with open("data/news-collector/latest.json") as fh:
-                  gen = json.load(fh).get("generated_at") or ""
-              ts = datetime.fromisoformat(
-                  gen.replace("Z", "+00:00"))
-              age = (datetime.now(timezone.utc)
-                     - ts).total_seconds()
-              skip = "true" if age < 3600 else "false"
-              print("latest collect age secs:", age)
-          except Exception as exc:
-              print("gate check failed, running:", exc)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write("skip=%s\n" % skip)
-          PY
-
+        run: python3 code/responder/scripts/actions_entry.py news-gate
       - name: Test collector parsers and filters
         if: steps.gate.outputs.skip != 'true'
         working-directory: code/news-collector/scripts
         run: python3 -m unittest -v test_collect_news.py
-
       - name: Collect and mechanically filter candidates
         if: steps.gate.outputs.skip != 'true'
-        run: |
-          python3 code/news-collector/scripts/collect_news.py \
-            --config code/news-collector/scripts/sources.json \
-            --data-dir data/news-collector \
-            --trigger "${{ github.event_name }}"
-
+        run: python3 code/news-collector/scripts/collect_news.py --config code/news-collector/scripts/sources.json --data-dir data/news-collector --trigger "${{ github.event_name }}"
       - name: Commit snapshot to the private repo
         if: steps.gate.outputs.skip != 'true'
-        working-directory: data
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          mkdir -p news-collector
-          git add news-collector/latest.json news-collector/latest.md news-collector/state.json
-          if git diff --cached --quiet; then
-            echo "collector snapshot unchanged"
-          else
-            git commit -m "Update VRChat news collector snapshot [skip ci]"
-            for attempt in 1 2 3 4 5; do
-              if git push origin HEAD:main; then break; fi
-              if [ "$attempt" = 5 ]; then
-                echo "collector commit-back push failed after 5 attempts" >&2
-                exit 1
-              fi
-              git fetch origin main
-              git rebase origin/main
-              sleep $((attempt * 2))
-            done
-          fi
+        run: python3 code/responder/scripts/actions_entry.py commit-back --repo data --message "Update VRChat news collector snapshot [skip ci]" --mkdir news-collector news-collector/latest.json news-collector/latest.md news-collector/state.json

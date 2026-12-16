@@ -1,19 +1,11 @@
 name: るる音声ノード
-
 on:
   push:
     branches: [main]
-    paths:
-      - "voice-requests/test.txt"
+    paths: ["voice-requests/test.txt"]
   workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: voice-node
-  cancel-in-progress: false
-
+permissions: {contents: write}
+concurrency: {group: voice-node, cancel-in-progress: false}
 jobs:
   voice:
     runs-on: ubuntu-latest
@@ -23,103 +15,45 @@ jobs:
         with:
           sparse-checkout: |
             voice-requests
-      # 本体codeはprivate単一正本。publicは薄い実行面のみ。
-      - name: private本体code取得(sparse)
+      # 本体codeはprivate B単一正本。publicは薄い実行面のみ。
+      - name: private B本体code取得(sparse)
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-ruru-private
           ref: main
           fetch-depth: 1
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            voice-node
+            voice-node/**
+            responder/scripts/actions_entry.py
+            responder/scripts/repo_roots.py
           token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
           path: code
-
       - name: node_modules cache
         id: npm-cache
         uses: actions/cache@v4
         with:
           path: code/voice-node/node_modules
           key: voice-node-npm-${{ hashFiles('code/voice-node/package-lock.json') }}
-
-      # VOICEVOX CORE一式(wheel+onnxruntime+辞書+0.vvm、約180MB)をcache。
-      # 声=雨晴はう style10(大人しめ)。春日部つむぎは同一0.vvm内style8。
-      # クレジット必須: VOICEVOX:雨晴はう
+      # VOICEVOX CORE一式をcache。声=雨晴はう style10。クレジット必須: VOICEVOX:雨晴はう
       - name: VOICEVOX cache
         id: vv-cache
         uses: actions/cache@v4
         with:
           path: /tmp/voicevox
           key: voicevox-core-0.17.1-ort1.17.3-model0.17.0-v4
-
       - name: VOICEVOX取得(cache miss時)+npm並行導入
-        run: |
-          set -e
-          echo setup_start > /tmp/setup.log
-          T0=$(date +%s)
-          if [ "${{ steps.npm-cache.outputs.cache-hit }}" = "true" ]; then
-            echo 0 > /tmp/npm.exit; echo cached > /tmp/npm.log; NPM_PID=""
-          else
-            (cd code/voice-node && npm ci --no-audit --no-fund > /tmp/npm.log 2>&1; echo $? > /tmp/npm.exit) &
-            NPM_PID=$!
-          fi
-          if [ "${{ steps.vv-cache.outputs.cache-hit }}" != "true" ]; then
-            # 公式downloaderは規約同意の対話が必須でActions非対話では即失敗するため、
-            # 同一公式release assetを直接取得する(クレジット表記で規約遵守)。
-            mkdir -p /tmp/voicevox/runtime/models /tmp/voicevox/runtime/dict
-            cd /tmp/voicevox/runtime
-            echo dl_model >> /tmp/setup.log
-            curl -fsSL -o models/0.vvm https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.17.0/0.vvm
-            echo dl_ort >> /tmp/setup.log
-            curl -fsSL https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.17.3/voicevox_onnxruntime-linux-x64-1.17.3.tgz | tar xz
-            echo dl_dict >> /tmp/setup.log
-            curl -fsSL https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz | tar xz -C dict --strip-components=1
-            echo dl_wheel >> /tmp/setup.log
-            pip install -q --target /tmp/voicevox/pylib https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl
-            cd "$GITHUB_WORKSPACE"
-            ls -l /tmp/voicevox/runtime/models/0.vvm /tmp/voicevox/runtime/dict/sys.dic >> /tmp/setup.log
-            find /tmp/voicevox/runtime -name "libvoicevox_onnxruntime.so*" >> /tmp/setup.log
-            ls /tmp/voicevox/pylib >> /tmp/setup.log
-          fi
-          echo "voicevox_setup_sec=$(( $(date +%s) - T0 )) cache_hit=${{ steps.vv-cache.outputs.cache-hit }}" | tee /tmp/setup.log
-          du -sh /tmp/voicevox | tee -a /tmp/setup.log
-          [ -n "$NPM_PID" ] && wait $NPM_PID
-          echo "npm_exit=$(cat /tmp/npm.exit) total_setup_sec=$(( $(date +%s) - T0 ))" | tee -a /tmp/setup.log
-          test "$(cat /tmp/npm.exit)" = "0"
-
+        env:
+          NPM_CACHE_HIT: ${{ steps.npm-cache.outputs.cache-hit }}
+          VV_CACHE_HIT: ${{ steps.vv-cache.outputs.cache-hit }}
+        run: python3 code/responder/scripts/actions_entry.py voice-node-setup
       - name: VC join(並行)+VOICEVOX合成+発話
         env:
           RURU_TTS_STYLE_ID: "10"
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           RURU_VOICE_GUILD_ID: "1449169220716855502"
           RURU_VOICE_CHANNEL_ID: "1449169222050648169"
-        run: |
-          T0=$(date +%s)
-          rm -f /tmp/speech.wav
-          (cd code/voice-node && node speak.mjs /tmp/speech.wav) > /tmp/voice.log 2>&1 &
-          SPEAK_PID=$!
-          PYTHONPATH=/tmp/voicevox/pylib python3 code/voice-node/tts.py \
-            /tmp/voicevox/runtime voice-requests/test.txt /tmp/speech.wav \
-            | tee /tmp/tts.log
-          echo "tts_wall_sec=$(( $(date +%s) - T0 ))" | tee -a /tmp/tts.log
-          wait $SPEAK_PID; echo "exit=$?" >> /tmp/voice.log
-          cat /tmp/voice.log
-          cat /tmp/setup.log /tmp/tts.log /tmp/voice.log >> "$GITHUB_STEP_SUMMARY"
-
+        run: python3 code/responder/scripts/actions_entry.py voice-node-run
       - name: 結果を書き戻す
         if: always()
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          { cat /tmp/setup.log /tmp/tts.log /tmp/voice.log 2>/dev/null; \
-            echo "credit=VOICEVOX:雨晴はう"; } > /tmp/result.txt
-          for attempt in 1 2 3 4 5; do
-            git fetch -q origin main
-            git reset -q --hard origin/main
-            cp /tmp/result.txt voice-requests/result.txt
-            git add voice-requests/result.txt
-            git commit -q -m "音声ノード結果(VOICEVOX) [skip ci]" || exit 0
-            if git push -q origin HEAD:main; then exit 0; fi
-            sleep 3
-          done
-          exit 1
+        run: python3 code/responder/scripts/actions_entry.py voice-node-result
