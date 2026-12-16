@@ -19,6 +19,7 @@ jobs:
           ref: main
           sparse-checkout: |
             responder/scripts/agent_report.py
+            responder/scripts/dedicated_worker.py
             responder/scripts/actions_entry.py
             responder/scripts/egress_gateway.py
             responder/scripts/repo_roots.py
