@@ -39,6 +39,6 @@ jobs:
           path: data
       - working-directory: data
         env:
-          RURU_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-          DEV_TOKEN: ${{ secrets.DISCORD_DEVELOPER_BOT_TOKEN }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_DEVELOPER_BOT_TOKEN: ${{ secrets.DISCORD_DEVELOPER_BOT_TOKEN }}
         run: python3 $RURU_CODE_ROOT/responder/scripts/actions_entry.py token-transfer --repo $RURU_DATA_ROOT
