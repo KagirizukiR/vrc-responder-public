@@ -4,11 +4,8 @@ on:
     branches: [main]
     paths: ["voice-requests/listen.txt"]
   workflow_dispatch:
-permissions:
-  contents: write
-concurrency:
-  group: voice-listen
-  cancel-in-progress: false
+permissions: {contents: write}
+concurrency: {group: voice-listen, cancel-in-progress: false}
 jobs:
   listen:
     runs-on: ubuntu-latest
@@ -19,27 +16,20 @@ jobs:
           sparse-checkout: |
             voice-requests
             voice-results
-      # 本体codeはprivate単一正本。publicは薄い実行面のみ。
-      - name: private本体code取得(sparse)
+      # 本体code+公開証明書はprivate B単一正本。publicは薄い実行面のみ。
+      - name: private B本体code取得(sparse)
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-ruru-private
           ref: main
           fetch-depth: 1
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            voice-node
+            voice-node/**
+            responder/scripts/actions_entry.py
+            responder/scripts/repo_roots.py
           token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
           path: code
-      - name: 公開証明書のみprivate Aから取得(コード経由なし)
-        uses: actions/checkout@v4
-        with:
-          repository: KagirizukiR/vrc-news-discord
-          ref: main
-          fetch-depth: 1
-          sparse-checkout: |
-            voice-node/listen-cert.pem
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          path: data
       - name: node_modules cache
         id: npm-cache
         uses: actions/cache@v4
@@ -58,65 +48,17 @@ jobs:
           path: ~/.cache/pip
           key: voice-pip-sherpa-onnx-2.0.4
       - name: 依存導入（並行）
-        run: |
-          set -e
-          if [ "${{ steps.npm-cache.outputs.cache-hit }}" != "true" ]; then
-            (cd code/voice-node && npm ci --no-audit --no-fund) & NPM_PID=$!
-          fi
-          pip install -q "sherpa-onnx==2.0.4" & PIP_PID=$!
-          if [ "${{ steps.stt-cache.outputs.cache-hit }}" != "true" ]; then
-            mkdir -p /tmp/sensevoice
-            curl -fsSL -o /tmp/model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2
-            tar xjf /tmp/model.tar.bz2 -C /tmp
-            cp /tmp/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/model.int8.onnx /tmp/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/tokens.txt /tmp/sensevoice/
-          fi
-          [ -z "${NPM_PID:-}" ] || wait $NPM_PID
-          wait $PIP_PID
-          echo "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51  /tmp/sensevoice/model.int8.onnx" | sha256sum -c -
-      # 聴取と並行に常駐STT worker×2で文字起こしし、flush間隔で累積暗号文を
-      # pushする。listen.txtは「窓秒 [flush秒]」（既定flush=30）。
-      # 最初の発話は窓終了を待たず、確定+STT+最大flush秒で届く。
+        env:
+          NPM_CACHE_HIT: ${{ steps.npm-cache.outputs.cache-hit }}
+          STT_CACHE_HIT: ${{ steps.stt-cache.outputs.cache-hit }}
+        run: python3 code/responder/scripts/actions_entry.py voice-listen-deps
       - name: VC聴取+ストリーミング文字起こし回収
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           RURU_VOICE_GUILD_ID: "1449169220716855502"
           RURU_VOICE_CHANNEL_ID: "1449169222050648169"
           RURU_ML_CREW_ROLE_ID: "1580518781380333598"
-        run: |
-          set -e
-          read -r SECONDS_REQ FLUSH_SEC < voice-requests/listen.txt || true
-          SECONDS_REQ=$(echo "${SECONDS_REQ:-}" | tr -dc '0-9'); SECONDS_REQ=${SECONDS_REQ:-240}
-          FLUSH_SEC=$(echo "${FLUSH_SEC:-}" | tr -dc '0-9'); FLUSH_SEC=${FLUSH_SEC:-10}
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          mkdir -p /tmp/voice_inbox
-          rm -f /tmp/listen.done
-          (cd code/voice-node && node listen.mjs /tmp/voice_inbox "$SECONDS_REQ") > /tmp/listen.log 2>&1 &
-          LISTEN_PID=$!
-          python3 code/voice-node/collect.py --inbox /tmp/voice_inbox \
-            --cert data/voice-node/listen-cert.pem --done-file /tmp/listen.done \
-            --flush-sec "$FLUSH_SEC" --workers 2 --threads 2 \
-            --listen-log /tmp/listen.log --push &
-          COLLECT_PID=$!
-          LISTEN_RC=0; wait $LISTEN_PID || LISTEN_RC=$?
-          touch /tmp/listen.done
-          wait $COLLECT_PID
-          cat /tmp/listen.log
-          exit $LISTEN_RC
+        run: python3 code/responder/scripts/actions_entry.py voice-listen-run
       - name: 結果を書き戻す(暗号文のみ・最終確認)
         if: always()
-        run: |
-          [ -f /tmp/listen.enc ] || exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          for attempt in 1 2 3 4 5; do
-            git fetch -q origin main; git reset -q --hard origin/main
-            mkdir -p voice-results
-            cp /tmp/listen.enc voice-results/listen.enc
-            cp /tmp/status.txt voice-results/listen-status.txt
-            git add voice-results/listen.enc voice-results/listen-status.txt
-            git commit -q -m "VC聴取結果(暗号文) [skip ci]" || exit 0
-            git push -q origin HEAD:main && exit 0
-            sleep 3
-          done
-          exit 1
+        run: python3 code/responder/scripts/actions_entry.py voice-listen-result
