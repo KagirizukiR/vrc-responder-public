@@ -1,7 +1,9 @@
 name: 専任エージェント生存ボード
 # VM timer push相乗りのagent-report-requests/board.txtをwebhook投稿(private Git経由廃止)。
+# triggerはpush単一。cron併用は同一payloadを再投稿し、webhookは
+# nonceを無視するため二重着弾する(2026-12-17 07:46/07:48実測)。
+# timer停止時にcronがstale boardを出す価値も無い。
 on:
-  schedule: [{cron: "*/10 * * * *"}]
   workflow_dispatch:
   push: {paths: [".github/workflows/agent-report-board.yml", "agent-report-requests/**"]}
 permissions: {contents: read}
