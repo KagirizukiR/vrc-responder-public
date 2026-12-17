@@ -1,1 +1,1 @@
-news delivery request c23fd4c42b602e56ca9b095ad0c9bd9075645f80 candidates=16
+news delivery request 2026-12-17T13:25:45.015388+00:00 candidates=29
