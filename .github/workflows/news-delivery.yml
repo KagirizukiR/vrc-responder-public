@@ -11,7 +11,7 @@ concurrency: {group: news-delivery}
 jobs:
   deliver:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
       RURU_CODE_ROOT: ${{ github.workspace }}/code
       RURU_DATA_ROOT: ${{ github.workspace }}/data
@@ -29,6 +29,7 @@ jobs:
             scripts/bot_delivery_state.py
             scripts/bot_delivery_transport.py
             scripts/test_bot_deliver.py
+            scripts/test_bot_delivery_heartbeat.py
             scripts/post_all.py
             scripts/post_to_discord.py
             scripts/delivery_state.py
@@ -59,7 +60,7 @@ jobs:
             responder/config.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-      - {working-directory: code/scripts, run: python3 -m unittest test_bot_deliver}
+      - {working-directory: code/scripts, run: python3 -m unittest test_bot_deliver test_bot_delivery_heartbeat}
       - working-directory: data
         env:
           DISCORD_WEBHOOK_URL_SOCIETY: ${{ secrets.DISCORD_WEBHOOK_URL_SOCIETY }}
