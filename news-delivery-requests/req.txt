@@ -1,1 +1,1 @@
-news delivery request b7606a81329774e45c27ed06e741321914ad3071 candidates=1
+news delivery request 2026-12-22T14:52:38.502421+00:00 candidates=6
