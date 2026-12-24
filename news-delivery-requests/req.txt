@@ -1,1 +1,1 @@
-news delivery request 2026-12-24T02:34:52.380605+00:00 candidates=50
+news delivery request 5ea3b42b4911d95213a267256dc98801ed6ba1a5 candidates=50
