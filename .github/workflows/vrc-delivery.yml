@@ -1,0 +1,74 @@
+name: VRChatカテゴリ配送（公開側）
+# 機械整形済みの枠ファイルをカテゴリ別webhookへ機械配送する。生成なし。
+# トレンドは trend-delivery.yml が担当。本workflowは残り11カテゴリ。
+# schedule単発に頼らず5分poll＋news-delivery-requests/vrc.txt pushで起こす。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "news-delivery-requests/vrc.txt"
+      - ".github/scripts/vrc_delivery.py"
+      - ".github/workflows/vrc-delivery.yml"
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions: {contents: write}
+concurrency: {group: vrc-delivery, cancel-in-progress: false}
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout public B
+        uses: actions/checkout@v4
+      - name: Checkout private A data
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          sparse-checkout: |
+            news/world
+            news/avatar
+            news/event
+            news/new
+            news/sale
+            news/official
+            news/status
+            news/tech
+            news/event_schedule
+            news/society
+            news/update
+            state/deliveries.json
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Post VRChat categories via webhook
+        env:
+          DISCORD_WEBHOOK_URL_WORLD: ${{ secrets.DISCORD_WEBHOOK_URL_WORLD }}
+          DISCORD_WEBHOOK_URL_AVATAR: ${{ secrets.DISCORD_WEBHOOK_URL_AVATAR }}
+          DISCORD_WEBHOOK_URL_EVENT: ${{ secrets.DISCORD_WEBHOOK_URL_EVENT }}
+          DISCORD_WEBHOOK_URL_NEW: ${{ secrets.DISCORD_WEBHOOK_URL_NEW }}
+          DISCORD_WEBHOOK_URL_SALE: ${{ secrets.DISCORD_WEBHOOK_URL_SALE }}
+          DISCORD_WEBHOOK_URL_OFFICIAL: ${{ secrets.DISCORD_WEBHOOK_URL_OFFICIAL }}
+          DISCORD_WEBHOOK_URL_STATUS: ${{ secrets.DISCORD_WEBHOOK_URL_STATUS }}
+          DISCORD_WEBHOOK_URL_TECH: ${{ secrets.DISCORD_WEBHOOK_URL_TECH }}
+          DISCORD_WEBHOOK_URL_EVENT_SCHEDULE: ${{ secrets.DISCORD_WEBHOOK_URL_EVENT_SCHEDULE }}
+          DISCORD_WEBHOOK_URL_SOCIETY: ${{ secrets.DISCORD_WEBHOOK_URL_SOCIETY }}
+          DISCORD_WEBHOOK_URL_UPDATE: ${{ secrets.DISCORD_WEBHOOK_URL_UPDATE }}
+        run: python3 .github/scripts/vrc_delivery.py
+      - name: Record delivered state
+        if: always()
+        run: |
+          if [ -z "$(git status --porcelain -- news-delivery-requests/vrc-delivered.json)" ]; then
+            echo "state unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add news-delivery-requests/vrc-delivered.json
+          git commit -m "VRChatカテゴリ配送state更新"
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; exit 1; }
+          done
+          exit 1
