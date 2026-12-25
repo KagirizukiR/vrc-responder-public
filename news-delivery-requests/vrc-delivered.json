@@ -2123,6 +2123,20 @@
   "posted_at": "2026-12-26T04:53:17.904776+09:00",
   "sha256": "fe57c7461a32aad89b74b360a7824667d22d7deb9e3b4d33412225ed131e3180"
  },
+ "update/20261226-0544-manual-4c5d6d12-update.md": {
+  "message_ids": [
+   "1586129877025824930"
+  ],
+  "posted_at": "2026-12-26T06:13:51.357572+09:00",
+  "sha256": "d1bdd9371761404c7e86ff94c3ff0f06bf986ce24f5042b5f0f6ba3f252dc41d"
+ },
+ "update/20261226-0558-manual-28aee847-update.md": {
+  "message_ids": [
+   "1586129878976307372"
+  ],
+  "posted_at": "2026-12-26T06:13:51.357572+09:00",
+  "sha256": "8fa1d7fb3970c2486eda4aca6f2fcbf432f88a52071d83b472cd672268f1b396"
+ },
  "world/20261223-0015-status.md": {
   "message_ids": [
    "1586097602464710687"
