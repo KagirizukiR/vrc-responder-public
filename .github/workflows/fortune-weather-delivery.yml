@@ -162,7 +162,7 @@ jobs:
           print("tomorrow-test posted slot=%s message_ids=%s" % (slot.isoformat(), ids))
           shown = []
           for line in text.splitlines():
-              if line.startswith("■天気") or line.startswith("○") or "降水確率" in line or "湿度" in line:
+              if line.startswith("■") or line.startswith("○") or "降水確率" in line or "湿度" in line:
                   print("tomorrow-test line: " + line)
                   shown.append(line)
                   if len(shown) >= 4:
