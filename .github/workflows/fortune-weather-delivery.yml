@@ -17,6 +17,12 @@ jobs:
       RURU_DATA_ROOT: ${{ github.workspace }}/data
       RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
+      - name: Checkout public request
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            fortune-weather-requests
+          path: public
       - name: Checkout private B code
         uses: actions/checkout@v4
         with:
@@ -46,6 +52,52 @@ jobs:
             responder/config.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
+      - name: Weather test post (runner)
+        if: github.event_name == 'push'
+        env:
+          DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          if ! grep -q 'weather-test' public/fortune-weather-requests/req.txt; then
+            echo "no weather-test marker; skipped"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os, subprocess, sys
+          from datetime import datetime, timedelta, timezone
+          JST = timezone(timedelta(hours=9))
+          now = datetime.now(JST)
+          slot = now.replace(minute=15, second=0, microsecond=0)
+          while slot <= now or slot.hour % 3 != 0:
+              slot += timedelta(hours=1)
+          tmp = os.path.join(os.environ["RUNNER_TEMP"], "weather-test-data")
+          subprocess.run([sys.executable,
+              os.path.join(os.environ["RURU_CODE_ROOT"], "scripts/weather_daily.py"),
+              "--repo", tmp, "--date", slot.strftime("%Y-%m-%d"),
+              "--slot", slot.strftime("%H:%M")], check=True)
+          rel = "news/weather/%s-%s-weather.md" % (
+              slot.strftime("%Y%m%d"), slot.strftime("%H%M"))
+          with open(os.path.join(tmp, rel), encoding="utf-8") as fh:
+              text = fh.read()
+          with open("public/fortune-weather-requests/req.txt", encoding="utf-8") as fh:
+              marker = fh.read().strip()
+          sys.path.insert(0, os.path.join(os.environ["RURU_CODE_ROOT"], "scripts"))
+          from post_to_discord import post_route_ids
+          ids = post_route_ids("weather", "【テスト】\n" + text,
+                               nonce_key="weather-test:" + marker)
+          print("weather-test posted slot=%s message_ids=%s" % (slot.isoformat(), ids))
+          for line in text.splitlines():
+              if "降水確率" in line or "湿度" in line:
+                  print(line)
+                  break
+          shown = 0
+          for line in text.splitlines():
+              if "降水確率" in line or "湿度" in line:
+                  print("weather-test line: " + line)
+                  shown += 1
+                  if shown >= 2:
+                      break
+          PY
       - working-directory: data
         env:
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
