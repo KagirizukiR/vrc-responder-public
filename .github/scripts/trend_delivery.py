@@ -69,8 +69,9 @@ def main():
         with open(os.path.join(trend_dir, name)) as fh:
             text = fh.read()
         ids = post(webhook, "【テスト】トレンド配送テスト\n" + text)
-        proof = ("trend-test posted_at=%s file=%s message_ids=%s\n"
-                 % (now.isoformat(), name, ",".join(ids)))
+        proof = ("trend-test posted_at=%s file=%s message_ids=%s marker=%s\n"
+                 % (now.isoformat(), name, ",".join(ids),
+                    os.environ.get("TREND_MARKER", "")))
         with open(PROOF, "w") as fh:
             fh.write(proof)
             fh.write("\n".join(text.splitlines()[:12]) + "\n")

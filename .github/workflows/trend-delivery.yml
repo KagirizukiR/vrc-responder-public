@@ -37,11 +37,14 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           CHANGED: ${{ toJSON(github.event.commits) }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ] && printf '%s' "$CHANGED" | grep -q 'news-delivery-requests/trend.txt'; then
+          MARKER=$(cat news-delivery-requests/trend.txt)
+          export TREND_MARKER="$MARKER"
+          if ! grep -qF "$MARKER" news-delivery-requests/trend-test-proof.txt 2>/dev/null; then
             if grep -q '^now' news-delivery-requests/trend.txt; then
-              echo "trend force regular"
+              echo "trend force regular marker=$MARKER"
             else
               export TREND_TEST=1
+              echo "trend test marker=$MARKER"
             fi
           elif [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
             H=$(TZ=Asia/Tokyo date +%H); M=$(TZ=Asia/Tokyo date +%M)
