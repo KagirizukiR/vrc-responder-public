@@ -1,1 +1,1 @@
-news delivery request real-general-news 2026-12-25T09:43:37.934990+09:00
+news delivery request 4f10adbc34e31a9f413327f53db70d510cf6fb9d candidates=1
