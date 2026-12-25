@@ -33,8 +33,17 @@ jobs:
               chunks.append(rest[:cut].rstrip());rest=rest[cut:].strip()
           if rest:chunks.append(rest)
           url=os.environ.get('DISCORD_WEBHOOK_URL_REAL','').strip();print('webhook_present',bool(url),'chunks',len(chunks));sys.exit(2) if not url else None
+          print('url_shape',url.startswith('https://discord.com/api/webhooks/'),len(url.split('/')))
+          try:
+              with urllib.request.urlopen(url,timeout=30) as r:
+                  info=json.load(r);print('webhook_info',info.get('name'),info.get('channel_id'),info.get('guild_id'))
+          except Exception as e:
+              print('webhook_get_error',type(e).__name__,getattr(e,'code',None));raise
           for chunk in chunks:
               req=urllib.request.Request(url+('?' if '?' in url else '?')+'wait=true',data=json.dumps({'content':chunk,'allowed_mentions':{'parse':[]}}).encode(),headers={'Content-Type':'application/json'})
-              with urllib.request.urlopen(req,timeout=30) as r:
-                  body=json.load(r);print('posted',body.get('id'),body.get('channel_id'))
+              try:
+                  with urllib.request.urlopen(req,timeout=30) as r:
+                      body=json.load(r);print('posted',body.get('id'),body.get('channel_id'))
+              except urllib.error.HTTPError as e:
+                  print('http_error',e.code,e.read()[:300]);raise
           PY
