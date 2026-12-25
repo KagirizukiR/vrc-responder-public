@@ -2,8 +2,7 @@
 """VRChatカテゴリ機械配送: data/news/<cat> の枠ファイルをwebhookへ流す。
 
 生成なし。トレンド専用配送(trend_delivery.py)の同型を残り11カテゴリへ
-広げたもの。20261226-0015枠以降の未配送ファイルだけを流し(旧滞留の
-洪水防止)、配送済みは news-delivery-requests/vrc-delivered.json に
+広げたもの。20261223-0015枠以降の未配送ファイルを全部流し、配送済みは news-delivery-requests/vrc-delivered.json に
 message_ids付きで記録する。束配送(news-delivery)の台帳で配送済みの
 ファイルは二重投稿しない。webhook secretが無いカテゴリは失敗として
 数え、他カテゴリの配送は止めない。
@@ -13,14 +12,16 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
 JST = timezone(timedelta(hours=9))
 STATE = "news-delivery-requests/vrc-delivered.json"
-START = "20261226-0015"
+START = "20261223-0015"
 CATEGORIES = ["world", "avatar", "event", "new", "sale", "official",
-              "status", "tech", "event_schedule", "society", "update"]
+              "status", "tech", "event_schedule", "society", "update", "report"]
 SLOT_RE = re.compile(r"^(\d{8})-(\d{4})(-status)?\.md$")
 UPDATE_RE = re.compile(r"^(\d{8})-(\d{4})-.*\.md$")
 
@@ -41,8 +42,19 @@ def post(webhook, text):
             data=json.dumps({"content": chunk}).encode(),
             headers={"Content-Type": "application/json",
                      "User-Agent": "vrc-mechanical-delivery/1.0"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            ids.append(json.load(resp)["id"])
+        for attempt in range(8):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    ids.append(json.load(resp)["id"])
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code != 429 or attempt == 7:
+                    raise
+                try:
+                    wait = float(json.load(exc).get("retry_after", 2))
+                except Exception:
+                    wait = 2
+                time.sleep(min(wait + 0.5, 30))
     return ids
 
 

@@ -17,7 +17,7 @@ concurrency: {group: trend-delivery, cancel-in-progress: false}
 jobs:
   deliver:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Checkout public B
         uses: actions/checkout@v4

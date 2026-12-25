@@ -12,6 +12,8 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -37,8 +39,19 @@ def post(webhook, text):
             data=json.dumps({"content": chunk}).encode(),
             headers={"Content-Type": "application/json",
                      "User-Agent": "ruru-trend-delivery/1.0"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            ids.append(json.load(resp)["id"])
+        for attempt in range(8):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    ids.append(json.load(resp)["id"])
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code != 429 or attempt == 7:
+                    raise
+                try:
+                    wait = float(json.load(exc).get("retry_after", 2))
+                except Exception:
+                    wait = 2
+                time.sleep(min(wait + 0.5, 30))
     return ids
 
 
@@ -77,11 +90,13 @@ def main():
             fh.write("\n".join(text.splitlines()[:12]) + "\n")
         print(proof.strip())
         return 0
-    # 直近2日分の未配送枠だけを古い順に流す(旧滞留の洪水防止)。
-    cutoff = (now - timedelta(days=2)).strftime("%Y%m%d")
+    # 止まっていた分(20261223以降)を全部、古い順に流す。
+    cutoff = "20261223"
     sent = 0
     for name in files:
-        if name[:8] < cutoff or name in state:
+        if name[:8] < cutoff:
+            continue
+        if name in state and state[name].get("message_ids"):
             continue
         rec = ledger.get("news/trend/" + name) or {}
         if rec.get("state") == "delivered" or rec.get("message_ids"):
@@ -99,6 +114,8 @@ def main():
         }
         sent += 1
         print("posted %s ids=%s" % (name, ",".join(ids)))
+        with open(STATE, "w") as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=1, sort_keys=True)
     with open(STATE, "w") as fh:
         json.dump(state, fh, ensure_ascii=False, indent=1, sort_keys=True)
     print("trend sent=%d state=%d" % (sent, len(state)))

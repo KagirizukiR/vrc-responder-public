@@ -1,6 +1,6 @@
 name: VRChatカテゴリ配送（公開側）
 # 機械整形済みの枠ファイルをカテゴリ別webhookへ機械配送する。生成なし。
-# トレンドは trend-delivery.yml が担当。本workflowは残り11カテゴリ。
+# トレンドは trend-delivery.yml が担当。本workflowは残り12カテゴリ。
 # schedule単発に頼らず5分poll＋news-delivery-requests/vrc.txt pushで起こす。
 on:
   push:
@@ -17,7 +17,7 @@ concurrency: {group: vrc-delivery, cancel-in-progress: false}
 jobs:
   deliver:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Checkout public B
         uses: actions/checkout@v4
@@ -38,6 +38,7 @@ jobs:
             news/event_schedule
             news/society
             news/update
+            news/report
             state/deliveries.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
@@ -54,6 +55,7 @@ jobs:
           DISCORD_WEBHOOK_URL_EVENT_SCHEDULE: ${{ secrets.DISCORD_WEBHOOK_URL_EVENT_SCHEDULE }}
           DISCORD_WEBHOOK_URL_SOCIETY: ${{ secrets.DISCORD_WEBHOOK_URL_SOCIETY }}
           DISCORD_WEBHOOK_URL_UPDATE: ${{ secrets.DISCORD_WEBHOOK_URL_UPDATE }}
+          DISCORD_WEBHOOK_URL_REPORT: ${{ secrets.DISCORD_WEBHOOK_URL_REPORT }}
         run: python3 .github/scripts/vrc_delivery.py
       - name: Record delivered state
         if: always()
