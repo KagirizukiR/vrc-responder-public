@@ -33,5 +33,6 @@ jobs:
           DISCORD_WEBHOOK_URL_AGENT_GATEWAY: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATEWAY }}
           DISCORD_WEBHOOK_URL_AGENT_VOICEVOX: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_VOICEVOX }}
           DISCORD_WEBHOOK_URL_AGENT_GATE: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_GATE }}
+          DISCORD_WEBHOOK_URL_AGENT_MONITOR: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_MONITOR }}
           DISCORD_WEBHOOK_URL_MANAGEMENT: ${{ secrets.DISCORD_WEBHOOK_URL_MANAGEMENT }}
         run: RURU_CODE_ROOT=$GITHUB_WORKSPACE/code python3 code/responder/scripts/actions_entry.py agent-board --repo code --payload agent-report-requests/board.txt
