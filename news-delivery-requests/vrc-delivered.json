@@ -2116,6 +2116,13 @@
   "posted_at": "2026-12-26T03:17:41.115030+09:00",
   "sha256": "4daa73e1162af132aad515e1c29ff6911e8f8ac4a035cfe41c48b1f6fe84af8a"
  },
+ "update/20261226-0417-manual-d549d8d1-update.md": {
+  "message_ids": [
+   "1586109603718889494"
+  ],
+  "posted_at": "2026-12-26T04:53:17.904776+09:00",
+  "sha256": "fe57c7461a32aad89b74b360a7824667d22d7deb9e3b4d33412225ed131e3180"
+ },
  "world/20261223-0015-status.md": {
   "message_ids": [
    "1586097602464710687"
