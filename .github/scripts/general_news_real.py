@@ -10,7 +10,7 @@ real webhookへ機械配送する。判定はLLMではなく機械信号のみ�
   +2 規模・重要語（速報/緊急/地震/津波/戦争/侵攻/首相/大統領/政府/国会/
      選挙/死亡/死者/逮捕/起訴/倒産/買収/合併/史上/最大/全国/世界 等）
   +1 主要メディア（NHK/共同通信/時事通信/毎日新聞/産経新聞/Yahoo!ニュース等）
-判定: 大=4点以上、中=2〜3点、小=1点以下。大→中→小の順に流す。
+判定: 甚大=6点以上、大=4〜5点、中=2〜3点、小=1点、極小=0点。甚大→大→中→小→極小の順に流す。
 
 定時枠（3時間おき:15）では、配送済みURLをstateへ記録して重複を避け、
 新たに収集された全部（間引きなし）を流す。FORCE_ALL=1でstateを無視して
@@ -45,7 +45,7 @@ CATEGORY_LABEL = {
     "technology": "テクノロジー", "science": "科学", "life": "ライフ",
     "local": "地域", "culture": "文化", "weather": "天気",
 }
-SIZE_ORDER = ("大", "中", "小")
+SIZE_ORDER = ("甚大", "大", "中", "小", "極小")
 
 
 def norm_title(title):
@@ -94,7 +94,8 @@ def load_items(data_root, days):
         if item["media"].startswith(MAJOR_MEDIA):
             score += 1
         item["score"] = score
-        item["size"] = "大" if score >= 4 else "中" if score >= 2 else "小"
+        item["size"] = ("甚大" if score >= 6 else "大" if score >= 4 else
+                        "中" if score >= 2 else "小" if score == 1 else "極小")
     return items, rows
 
 
@@ -198,11 +199,11 @@ def main():
     if not items:
         print("nothing to deliver")
         return 0
-    header = ("# 一般ニュース全部 %s（大%d件・中%d件・小%d件／全%d件・%dメディア）\n"
+    size_counts = "・".join("%s%d件" % (z, sizes.get(z, 0)) for z in SIZE_ORDER)
+    header = ("# 一般ニュース全部 %s（%s／全%d件・%dメディア）\n"
               "重要・規模度は機械判定（主要掲載・重複掲載・規模数字・重要語・主要メディア）。"
-              "大→中→小、メディアごとに枠分け。" % (
-                  "・".join(days), sizes.get("大", 0), sizes.get("中", 0),
-                  sizes.get("小", 0), len(items), media_count))
+              "甚大→大→中→小→極小、メディアごとに枠分け。" % (
+                  "・".join(days), size_counts, len(items), media_count))
     messages = build_messages(items, header)
     print("messages", len(messages),
           "embeds", sum(len(m[1]) for m in messages))

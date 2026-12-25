@@ -1,5 +1,5 @@
 name: 一般ニュース配送（real webhook）
-# 機械収集した一般ニュース全部を、重要・規模度（大中小、機械判定）×
+# 機械収集した一般ニュース全部を、重要・規模度（甚大・大・中・小・極小、機械判定）×
 # メディア別embed（四角）で real webhook へ機械配送する。
 # 定時枠は3時間おき:15 JST（00/03/06/09/12/15/18/21時15分）。
 # cronはUTC表記。周期wake（LLM）は増やさず、Actionsの機械経路で完結する。
@@ -64,4 +64,9 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add news-delivery-requests/real-delivered.json
           git commit -m "一般ニュースreal配送済みstate更新"
-          git push
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; exit 1; }
+          done
+          exit 1
