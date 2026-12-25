@@ -38,6 +38,15 @@ jobs:
             responder/scripts/phase_timing.py
             responder/scripts/repo_roots.py
             responder/scripts/platform_config.py
+            responder/scripts/fortune_packets.py
+            responder/scripts/packet_contract.py
+            responder/scripts/packet_primitives.py
+            responder/scripts/vocabulary_sample.py
+            responder/scripts/vocabulary_store.py
+            responder/scripts/vocabulary_diagnosis.py
+            responder/scripts/memory_architecture.py
+            responder/scripts/phase_timing.py
+            responder/scripts/runtime_cache.py
           token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
           path: code
       - name: Checkout private A data
@@ -50,6 +59,8 @@ jobs:
             news/weather
             state
             responder/config.json
+            responder/permanent/vocabulary
+            responder/state/vocabulary_usage.json
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       - name: Weather test post (runner)
@@ -109,6 +120,63 @@ jobs:
           git config user.email "muse@localhost"
           git add fortune-weather-requests/test-proof.txt
           git commit -m "Weather test proof" || exit 0
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD:main; then break; fi
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; exit 1; }
+          done
+      - name: Fortune test post (runner)
+        if: github.event_name == 'push'
+        env:
+          DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          if ! grep -q 'fortune-test' public/fortune-weather-requests/req.txt; then
+            echo "no fortune-test marker; skipped"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os, sys
+          from datetime import datetime, timedelta, timezone
+          JST = timezone(timedelta(hours=9))
+          now = datetime.now(JST)
+          code = os.path.join(os.environ["RURU_CODE_ROOT"], "responder", "scripts")
+          sys.path.insert(0, code)
+          sys.path.insert(0, os.path.join(os.environ["RURU_CODE_ROOT"], "scripts"))
+          import fortune_packets
+          repo = os.environ["RURU_DATA_ROOT"]
+          recs = {k: "テスト" for k in fortune_packets.FORTUNE_FIXED
+                  + fortune_packets.FORTUNE_ROTATING[:3]}
+          first = fortune_packets.build_fortune_post(
+              now.replace(hour=0, minute=15), recommendations=recs,
+              terms={"season": "winter", "genre": "horror", "free": "city"},
+              mechanical=True, repo=repo)
+          jiho = fortune_packets.build_fortune_post(
+              now.replace(hour=3, minute=15), mechanical=True, repo=repo)
+          text = "【テスト】初回\n" + first["text"] + "\n【テスト】時報\n" + jiho["text"]
+          with open("public/fortune-weather-requests/req.txt", encoding="utf-8") as fh:
+              marker = fh.read().strip()
+          from post_to_discord import post_route_ids
+          ids = post_route_ids("fortune", text,
+                               nonce_key="fortune-test:" + marker)
+          print("fortune-test posted message_ids=%s" % (ids,))
+          print(first["text"].splitlines()[0])
+          print(first["text"].splitlines()[2])
+          print(jiho["text"].splitlines()[0])
+          proof = ["fortune-test posted_at=%s" % datetime.now(JST).isoformat(),
+                   "message_ids=%s" % ",".join(str(i) for i in ids),
+                   first["text"].splitlines()[0],
+                   first["text"].splitlines()[2],
+                   jiho["text"].splitlines()[0]]
+          with open("public/fortune-weather-requests/test-proof.txt",
+                    "w", encoding="utf-8") as fh:
+              fh.write("\n".join(proof) + "\n")
+          PY
+          cd public
+          git config user.name "Muse"
+          git config user.email "muse@localhost"
+          git add fortune-weather-requests/test-proof.txt
+          git commit -m "Fortune test proof" || exit 0
           for i in 1 2 3 4 5; do
             if git push origin HEAD:main; then break; fi
             git fetch origin main

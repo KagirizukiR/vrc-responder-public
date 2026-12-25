@@ -1,1 +1,1 @@
-fortune weather delivery request 20261226-0015 2026-12-26T00:17:21.413026+09:00
+fortune-test 2026-12-26 anniversary
