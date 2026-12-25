@@ -56,7 +56,7 @@ jobs:
       - name: Record delivered state
         if: always()
         run: |
-          if git diff --quiet -- news-delivery-requests/trend-delivered.json news-delivery-requests/trend-test-proof.txt; then
+          if [ -z "$(git status --porcelain -- news-delivery-requests/trend-delivered.json news-delivery-requests/trend-test-proof.txt)" ]; then
             echo "state unchanged"
             exit 0
           fi
