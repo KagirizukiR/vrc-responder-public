@@ -145,15 +145,30 @@ jobs:
           sys.path.insert(0, os.path.join(os.environ["RURU_CODE_ROOT"], "scripts"))
           import fortune_packets
           repo = os.environ["RURU_DATA_ROOT"]
-          recs = {k: "テスト" for k in fortune_packets.FORTUNE_FIXED
-                  + fortune_packets.FORTUNE_ROTATING[:3]}
+          # 再送: 今日の初回実物からオススメ・検索語をそのまま再利用し、
+          # 挨拶・声かけ・記念日だけ着地済みコードで組み直す。
+          import re
+          today_path = os.path.join(
+              repo, "news", "fortune",
+              now.strftime("%Y%m%d") + "-0015.md")
+          with open(today_path, encoding="utf-8") as fh:
+              today_text = fh.read()
+          recs = {}
+          for line in today_text.splitlines():
+              m = re.match(r"●(.+?) : (.+)", line)
+              if m and m.group(1) not in ("季節", "ジャンル", "自由"):
+                  recs[m.group(1)] = m.group(2)
+          terms = {}
+          for key, label in (("season", "季節"), ("genre", "ジャンル"),
+                             ("free", "自由")):
+              m = re.search(r"●" + label + r" : (.+)", today_text)
+              terms[key] = m.group(1).strip() if m else ""
           first = fortune_packets.build_fortune_post(
               now.replace(hour=0, minute=15), recommendations=recs,
-              terms={"season": "winter", "genre": "horror", "free": "city"},
-              mechanical=True, repo=repo)
+              terms=terms, mechanical=True, repo=repo)
           jiho = fortune_packets.build_fortune_post(
               now.replace(hour=3, minute=15), mechanical=True, repo=repo)
-          text = "【テスト】初回\n" + first["text"] + "\n【テスト】時報\n" + jiho["text"]
+          text = "【再送】初回\n" + first["text"] + "\n【再送】時報\n" + jiho["text"]
           with open("public/fortune-weather-requests/req.txt", encoding="utf-8") as fh:
               marker = fh.read().strip()
           from post_to_discord import post_route_ids
@@ -163,7 +178,7 @@ jobs:
           print(first["text"].splitlines()[0])
           print(first["text"].splitlines()[2])
           print(jiho["text"].splitlines()[0])
-          proof = ["fortune-test posted_at=%s" % datetime.now(JST).isoformat(),
+          proof = ["fortune-resend posted_at=%s" % datetime.now(JST).isoformat(),
                    "message_ids=%s" % ",".join(str(i) for i in ids),
                    first["text"].splitlines()[0],
                    first["text"].splitlines()[2],
