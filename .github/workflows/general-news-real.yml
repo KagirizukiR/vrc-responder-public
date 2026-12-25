@@ -1,49 +1,67 @@
 name: 一般ニュース配送（real webhook）
+# 機械収集した一般ニュース全部を、重要・規模度（大中小、機械判定）×
+# メディア別embed（四角）で real webhook へ機械配送する。
+# 定時枠は3時間おき:15 JST（00/03/06/09/12/15/18/21時15分）。
+# cronはUTC表記。周期wake（LLM）は増やさず、Actionsの機械経路で完結する。
+# 配送済みURLは news-delivery-requests/real-delivered.json に記録し、
+# 定時枠では新たに収集された全部（間引きなし）だけを流す。
 on:
-  push: {branches: [main], paths: ["news-delivery-requests/real.txt"]}
+  push:
+    branches: [main]
+    paths:
+      - "news-delivery-requests/real.txt"
+      - ".github/workflows/general-news-real.yml"
+      - ".github/scripts/general_news_real.py"
+  schedule:
+    - cron: "15 0,3,6,9,12,15,18,21 * * *"
   workflow_dispatch:
-permissions: {contents: read}
-concurrency: {group: general-news-real}
+    inputs:
+      date:
+        description: "対象日 YYYY-MM-DD（空なら前日＋当日）"
+        required: false
+        default: ""
+      force_all:
+        description: "stateを無視して全部再送する"
+        required: false
+        default: "0"
+permissions: {contents: write}
+concurrency: {group: general-news-real, cancel-in-progress: false}
 jobs:
   deliver:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - name: Checkout public B
+        uses: actions/checkout@v4
       - name: Checkout private A data
         uses: actions/checkout@v4
         with:
           repository: KagirizukiR/vrc-news-discord
           ref: main
           sparse-checkout: |
-            news/trend/20261225-0909.md
+            responder/knowledge/news/general
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
-      - name: Post general news via real webhook
+      - name: Post all general news via real webhook
         env:
           DISCORD_WEBHOOK_URL_REAL: ${{ secrets.DISCORD_WEBHOOK_URL_REAL }}
+          NEWS_DATE: ${{ inputs.date }}
+          FORCE_ALL: ${{ inputs.force_all }}
         run: |
-          python3 - <<'PY'
-          import os,json,urllib.request,urllib.error,sys
-          text=open('data/news/trend/20261225-0909.md',encoding='utf-8').read()
-          text=text.replace('<!-- cross-routes:real -->\n','',1).strip()
-          chunks=[];rest=text
-          while len(rest)>1900:
-              cut=rest.rfind('\n',0,1900)
-              if cut<950:cut=1900
-              chunks.append(rest[:cut].rstrip());rest=rest[cut:].strip()
-          if rest:chunks.append(rest)
-          url=os.environ.get('DISCORD_WEBHOOK_URL_REAL','').strip();print('webhook_present',bool(url),'chunks',len(chunks));sys.exit(2) if not url else None
-          print('url_shape',url.startswith('https://discord.com/api/webhooks/'),len(url.split('/')))
-          try:
-              with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'DiscordBot (https://github.com/KagirizukiR/vrc-responder-public, 1.0)'}),timeout=30) as r:
-                  info=json.load(r);print('webhook_info',info.get('name'),info.get('channel_id'),info.get('guild_id'))
-          except Exception as e:
-              print('webhook_get_error',type(e).__name__,getattr(e,'code',None));raise
-          for chunk in chunks:
-              req=urllib.request.Request(url+('?' if '?' in url else '?')+'wait=true',data=json.dumps({'content':chunk,'allowed_mentions':{'parse':[]}}).encode(),headers={'Content-Type':'application/json','User-Agent':'DiscordBot (https://github.com/KagirizukiR/vrc-responder-public, 1.0)'})
-              try:
-                  with urllib.request.urlopen(req,timeout=30) as r:
-                      body=json.load(r);print('posted',body.get('id'),body.get('channel_id'))
-              except urllib.error.HTTPError as e:
-                  print('http_error',e.code,e.read()[:300]);raise
-          PY
+          if [ "${{ github.event_name }}" = "push" ]; then
+            export NEWS_DATE="$(TZ=Asia/Tokyo date +%F)"
+            export FORCE_ALL=1
+          fi
+          python3 .github/scripts/general_news_real.py
+      - name: Record delivered state
+        if: always()
+        run: |
+          if git diff --quiet -- news-delivery-requests/real-delivered.json; then
+            echo "state unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add news-delivery-requests/real-delivered.json
+          git commit -m "一般ニュースreal配送済みstate更新"
+          git push
