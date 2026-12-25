@@ -1,1 +1,1 @@
-fortune-test resend 20261226-0148 2026-12-26T01:48:52+09:00
+tomorrow-test 20261226-023218
