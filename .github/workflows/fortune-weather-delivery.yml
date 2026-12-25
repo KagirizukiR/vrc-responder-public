@@ -6,7 +6,7 @@ on:
   schedule: [{cron: "*/10 * * * *"}]
   workflow_dispatch:
   push: {branches: [main], paths: ["fortune-weather-requests/**"]}
-permissions: {contents: read}
+permissions: {contents: write}
 concurrency: {group: fortune-weather-delivery}
 jobs:
   deliver:
@@ -90,14 +90,30 @@ jobs:
               if "降水確率" in line or "湿度" in line:
                   print(line)
                   break
-          shown = 0
+          shown = []
           for line in text.splitlines():
               if "降水確率" in line or "湿度" in line:
                   print("weather-test line: " + line)
-                  shown += 1
-                  if shown >= 2:
+                  shown.append(line)
+                  if len(shown) >= 2:
                       break
+          proof = ["weather-test posted_at=%s slot=%s" % (
+                       datetime.now(JST).isoformat(), slot.isoformat()),
+                   "message_ids=%s" % ",".join(str(i) for i in ids)] + shown
+          with open("public/fortune-weather-requests/test-proof.txt",
+                    "w", encoding="utf-8") as fh:
+              fh.write("\n".join(proof) + "\n")
           PY
+          cd public
+          git config user.name "Muse"
+          git config user.email "muse@localhost"
+          git add fortune-weather-requests/test-proof.txt
+          git commit -m "Weather test proof" || exit 0
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD:main; then break; fi
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; exit 1; }
+          done
       - working-directory: data
         env:
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
