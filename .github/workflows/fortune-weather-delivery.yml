@@ -155,10 +155,16 @@ jobs:
               text = fh.read()
           with open("public/fortune-weather-requests/req.txt", encoding="utf-8") as fh:
               marker = fh.read().strip()
+          proof_path = "public/fortune-weather-requests/test-proof.txt"
+          if os.path.exists(proof_path):
+              with open(proof_path, encoding="utf-8") as fh:
+                  if marker in fh.read():
+                      print("tomorrow-test already posted for marker; skipped")
+                      raise SystemExit(0)
           sys.path.insert(0, os.path.join(os.environ["RURU_CODE_ROOT"], "scripts"))
           from post_to_discord import post_route_ids
           ids = post_route_ids("tomorrow", "【テスト】\n" + text,
-                               nonce_key="tomorrow-test:" + marker)
+                               nonce_key="tomorrow-test:" + slot.isoformat())
           print("tomorrow-test posted slot=%s message_ids=%s" % (slot.isoformat(), ids))
           shown = []
           for line in text.splitlines():
@@ -167,8 +173,8 @@ jobs:
                   shown.append(line)
                   if len(shown) >= 4:
                       break
-          proof = ["tomorrow-test posted_at=%s slot=%s" % (
-                       datetime.now(JST).isoformat(), slot.isoformat()),
+          proof = ["tomorrow-test posted_at=%s slot=%s marker=%s" % (
+                       datetime.now(JST).isoformat(), slot.isoformat(), marker),
                    "message_ids=%s" % ",".join(str(i) for i in ids)] + shown
           with open("public/fortune-weather-requests/test-proof.txt",
                     "w", encoding="utf-8") as fh:
