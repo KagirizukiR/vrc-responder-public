@@ -1,0 +1,72 @@
+name: トレンド配送（公開側）
+# 機械収集・機械整形済みのトレンド枠ファイルをwebhookへ機械配送する。
+# 生成なし。定時枠は他のwebhook配送に揃え3時間おき:15 JST、窓は:15-:29。
+# schedule単発に頼らず5分poll＋news-delivery-requests pushで起こす。
+# trend.txt push時は【テスト】付きで最新枠を流しproofを書き戻す。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "news-delivery-requests/trend.txt"
+      - "news-delivery-requests/req.txt"
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions: {contents: write}
+concurrency: {group: trend-delivery, cancel-in-progress: false}
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout public B
+        uses: actions/checkout@v4
+      - name: Checkout private A data
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          sparse-checkout: |
+            news/trend
+            state/deliveries.json
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Post trend via webhook
+        env:
+          DISCORD_WEBHOOK_URL_TREND: ${{ secrets.DISCORD_WEBHOOK_URL_TREND }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CHANGED: ${{ toJSON(github.event.head_commit.modified) }}
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && printf '%s' "$CHANGED" | grep -q 'news-delivery-requests/trend.txt'; then
+            if grep -q '^now' news-delivery-requests/trend.txt; then
+              echo "trend force regular"
+            else
+              export TREND_TEST=1
+            fi
+          elif [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            H=$(TZ=Asia/Tokyo date +%H); M=$(TZ=Asia/Tokyo date +%M)
+            H=$((10#$H)); M=$((10#$M))
+            if [ $((H % 3)) -ne 0 ] || [ "$M" -lt 15 ] || [ "$M" -ge 30 ]; then
+              echo "slot外のためskip JST $H:$M"
+              exit 0
+            fi
+            echo "slot内 JST $H:$M"
+          fi
+          python3 .github/scripts/trend_delivery.py
+      - name: Record delivered state
+        if: always()
+        run: |
+          if git diff --quiet -- news-delivery-requests/trend-delivered.json news-delivery-requests/trend-test-proof.txt; then
+            echo "state unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add news-delivery-requests/trend-delivered.json news-delivery-requests/trend-test-proof.txt
+          git commit -m "トレンド配送state更新"
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; exit 1; }
+          done
+          exit 1
