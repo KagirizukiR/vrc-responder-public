@@ -1,6 +1,6 @@
 name: 一般ニュース配送（real webhook）
 on:
-  push: {branches: [main], paths: [".github/workflows/general-news-real.yml", "news-delivery-requests/real.txt"]}
+  push: {branches: [main], paths: ["news-delivery-requests/real.txt"]}
   workflow_dispatch:
 permissions: {contents: read}
 concurrency: {group: general-news-real}
@@ -32,18 +32,18 @@ jobs:
               if cut<950:cut=1900
               chunks.append(rest[:cut].rstrip());rest=rest[cut:].strip()
           if rest:chunks.append(rest)
-          url=os.environ.get('DISCORD_WEBHOOK_URL_REAL','').strip();print('::error::webhook_present',bool(url),'chunks',len(chunks));sys.exit(2) if not url else None
-          print('::error::url_shape',url.startswith('https://discord.com/api/webhooks/'),len(url.split('/')))
+          url=os.environ.get('DISCORD_WEBHOOK_URL_REAL','').strip();print('webhook_present',bool(url),'chunks',len(chunks));sys.exit(2) if not url else None
+          print('url_shape',url.startswith('https://discord.com/api/webhooks/'),len(url.split('/')))
           try:
               with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'DiscordBot (https://github.com/KagirizukiR/vrc-responder-public, 1.0)'}),timeout=30) as r:
-                  info=json.load(r);print('::error::webhook_info',info.get('name'),info.get('channel_id'),info.get('guild_id'))
+                  info=json.load(r);print('webhook_info',info.get('name'),info.get('channel_id'),info.get('guild_id'))
           except Exception as e:
-              print('::error::webhook_get_error',type(e).__name__,getattr(e,'code',None));raise
+              print('webhook_get_error',type(e).__name__,getattr(e,'code',None));raise
           for chunk in chunks:
               req=urllib.request.Request(url+('?' if '?' in url else '?')+'wait=true',data=json.dumps({'content':chunk,'allowed_mentions':{'parse':[]}}).encode(),headers={'Content-Type':'application/json','User-Agent':'DiscordBot (https://github.com/KagirizukiR/vrc-responder-public, 1.0)'})
               try:
                   with urllib.request.urlopen(req,timeout=30) as r:
-                      body=json.load(r);print('::error::posted',body.get('id'),body.get('channel_id'))
+                      body=json.load(r);print('posted',body.get('id'),body.get('channel_id'))
               except urllib.error.HTTPError as e:
-                  print('::error::http_error',e.code,e.read()[:300]);raise
+                  print('http_error',e.code,e.read()[:300]);raise
           PY
