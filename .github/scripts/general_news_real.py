@@ -219,13 +219,16 @@ def main():
         return 2
     cutoff = (today - datetime.timedelta(days=3)).isoformat()
     delivered = {k: v for k, v in delivered.items() if v >= cutoff}
+    posted = []
     for content, embeds, group in messages:
         body = post(url, content, embeds)
+        posted.append({"id": body.get("id"), "channel_id": body.get("channel_id"),
+                       "items": len(group), "embeds": len(embeds)})
         print("posted", body.get("id"), body.get("channel_id"),
               "items", len(group), "embeds", len(embeds))
         for item in group:
             delivered[hashlib.sha256(item["url"].encode()).hexdigest()] = item["day"]
-        state = {"delivered": delivered}
+        state = {"delivered": delivered, "last_posted": posted}
         with open(state_path, "w", encoding="utf-8") as fh:
             json.dump(state, fh, ensure_ascii=False, sort_keys=True)
         time.sleep(1)

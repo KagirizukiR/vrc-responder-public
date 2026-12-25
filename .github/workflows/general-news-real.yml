@@ -10,8 +10,6 @@ on:
     branches: [main]
     paths:
       - "news-delivery-requests/real.txt"
-      - ".github/workflows/general-news-real.yml"
-      - ".github/scripts/general_news_real.py"
   schedule:
     - cron: "15 0,3,6,9,12,15,18,21 * * *"
   workflow_dispatch:
