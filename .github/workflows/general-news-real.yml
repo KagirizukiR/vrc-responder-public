@@ -1,8 +1,12 @@
 name: 一般ニュース配送（real webhook）
 # 機械収集した一般ニュース全部を、重要・規模度（甚大・大・中・小・極小、機械判定）×
 # メディア別embed（四角）で real webhook へ機械配送する。
-# 定時枠は3時間おき:15 JST（00/03/06/09/12/15/18/21時15分）。
-# cronはUTC表記。周期wake（LLM）は増やさず、Actionsの機械経路で完結する。
+# 定時枠は他のwebhook配送に揃え、3時間おき:15 JST
+# （00/03/06/09/12/15/18/21時15分）。
+# 他のwebhookと同じくschedule単発に頼らず、news-deliveryと同じ
+# 5分poll＋news-delivery-requests pushで起こし、枠内（:15-:29 JST）
+# の最初の起動で流す。GitHub schedule単発は遅延して16時台に
+# ずれた実績があるため。周期wake（LLM）は増やさない。
 # 配送済みURLは news-delivery-requests/real-delivered.json に記録し、
 # 定時枠では新たに収集された全部（間引きなし）だけを流す。
 on:
@@ -10,8 +14,9 @@ on:
     branches: [main]
     paths:
       - "news-delivery-requests/real.txt"
+      - "news-delivery-requests/req.txt"
   schedule:
-    - cron: "15 0,3,6,9,12,15,18,21 * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       date:
@@ -45,10 +50,19 @@ jobs:
           DISCORD_WEBHOOK_URL_REAL: ${{ secrets.DISCORD_WEBHOOK_URL_REAL }}
           NEWS_DATE: ${{ inputs.date }}
           FORCE_ALL: ${{ inputs.force_all }}
+          CHANGED: ${{ toJSON(github.event.head_commit.modified) }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.event_name }}" = "push" ] && printf '%s' "$CHANGED" | grep -q 'news-delivery-requests/real.txt'; then
             export NEWS_DATE="$(TZ=Asia/Tokyo date +%F)"
             export FORCE_ALL=1
+          elif [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            H=$(TZ=Asia/Tokyo date +%H); M=$(TZ=Asia/Tokyo date +%M)
+            H=$((10#$H)); M=$((10#$M))
+            if [ $((H % 3)) -ne 0 ] || [ "$M" -lt 15 ] || [ "$M" -ge 30 ]; then
+              echo "slot外のためskip JST $H:$M"
+              exit 0
+            fi
+            echo "slot内 JST $H:$M"
           fi
           python3 .github/scripts/general_news_real.py
       - name: Record delivered state

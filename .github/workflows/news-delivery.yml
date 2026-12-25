@@ -35,6 +35,7 @@ jobs:
             scripts/delivery_state.py
             scripts/delivery_confirmation.py
             responder/scripts/egress_gateway.py
+            responder/scripts/platform_config.py
             responder/scripts/phase_timing.py
             responder/scripts/publish_git.py
             responder/scripts/module_contract.py
