@@ -28,6 +28,7 @@ jobs:
             voice-node/**
             responder/scripts/actions_entry.py
             responder/scripts/repo_roots.py
+            responder/scripts/platform_config.py
           token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
           path: code
       - name: node_modules cache
