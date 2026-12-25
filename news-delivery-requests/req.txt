@@ -1,1 +1,1 @@
-news delivery request c091f554671f4a25cd55e1e23159f5e74aee12f0 candidates=102
+news delivery request 2002e40a01d41916b08586eb01b4fd83a7a77acf candidates=101
