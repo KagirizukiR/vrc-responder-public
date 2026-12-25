@@ -57,6 +57,7 @@ jobs:
           sparse-checkout: |
             news/fortune
             news/weather
+            news/tomorrow
             state
             responder/config.json
             responder/permanent/vocabulary
@@ -120,6 +121,64 @@ jobs:
           git config user.email "muse@localhost"
           git add fortune-weather-requests/test-proof.txt
           git commit -m "Weather test proof" || exit 0
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD:main; then break; fi
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; exit 1; }
+          done
+      - name: Tomorrow weather test post (runner)
+        if: github.event_name == 'push'
+        env:
+          DISCORD_WEBHOOK_URL_TOMORROW: ${{ secrets.DISCORD_WEBHOOK_URL_TOMORROW }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          if ! grep -q 'tomorrow-test' public/fortune-weather-requests/req.txt; then
+            echo "no tomorrow-test marker; skipped"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os, subprocess, sys
+          from datetime import datetime, timedelta, timezone
+          JST = timezone(timedelta(hours=9))
+          now = datetime.now(JST)
+          slot = now.replace(minute=15, second=0, microsecond=0)
+          while slot <= now or slot.hour % 3 != 0:
+              slot += timedelta(hours=1)
+          tmp = os.path.join(os.environ["RUNNER_TEMP"], "tomorrow-test-data")
+          subprocess.run([sys.executable,
+              os.path.join(os.environ["RURU_CODE_ROOT"], "scripts/weather_daily.py"),
+              "--repo", tmp, "--date", slot.strftime("%Y-%m-%d"),
+              "--slot", slot.strftime("%H:%M"), "--tomorrow"], check=True)
+          rel = "news/tomorrow/%s-%s-weather.md" % (
+              slot.strftime("%Y%m%d"), slot.strftime("%H%M"))
+          with open(os.path.join(tmp, rel), encoding="utf-8") as fh:
+              text = fh.read()
+          with open("public/fortune-weather-requests/req.txt", encoding="utf-8") as fh:
+              marker = fh.read().strip()
+          sys.path.insert(0, os.path.join(os.environ["RURU_CODE_ROOT"], "scripts"))
+          from post_to_discord import post_route_ids
+          ids = post_route_ids("tomorrow", "【テスト】\n" + text,
+                               nonce_key="tomorrow-test:" + marker)
+          print("tomorrow-test posted slot=%s message_ids=%s" % (slot.isoformat(), ids))
+          shown = []
+          for line in text.splitlines():
+              if line.startswith("■天気") or line.startswith("○") or "降水確率" in line or "湿度" in line:
+                  print("tomorrow-test line: " + line)
+                  shown.append(line)
+                  if len(shown) >= 4:
+                      break
+          proof = ["tomorrow-test posted_at=%s slot=%s" % (
+                       datetime.now(JST).isoformat(), slot.isoformat()),
+                   "message_ids=%s" % ",".join(str(i) for i in ids)] + shown
+          with open("public/fortune-weather-requests/test-proof.txt",
+                    "w", encoding="utf-8") as fh:
+              fh.write("\n".join(proof) + "\n")
+          PY
+          cd public
+          git config user.name "Muse"
+          git config user.email "muse@localhost"
+          git add fortune-weather-requests/test-proof.txt
+          git commit -m "Tomorrow weather test proof" || exit 0
           for i in 1 2 3 4 5; do
             if git push origin HEAD:main; then break; fi
             git fetch origin main
@@ -201,9 +260,11 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL_FORTUNE: ${{ secrets.DISCORD_WEBHOOK_URL_FORTUNE }}
           DISCORD_WEBHOOK_URL_WEATHER: ${{ secrets.DISCORD_WEBHOOK_URL_WEATHER }}
+          DISCORD_WEBHOOK_URL_TOMORROW: ${{ secrets.DISCORD_WEBHOOK_URL_TOMORROW }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: |
           python3 $RURU_CODE_ROOT/scripts/weather_daily.py --repo $RURU_DATA_ROOT
+          python3 $RURU_CODE_ROOT/scripts/weather_daily.py --repo $RURU_DATA_ROOT --tomorrow
           python3 $RURU_CODE_ROOT/scripts/post_all.py --slot-backfill
       - if: always()
         working-directory: data
