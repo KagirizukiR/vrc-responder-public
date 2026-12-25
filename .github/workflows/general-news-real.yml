@@ -1,0 +1,40 @@
+name: 一般ニュース配送（real webhook）
+on:
+  push: {branches: [main], paths: [".github/workflows/general-news-real.yml", "news-delivery-requests/real.txt"]}
+  workflow_dispatch:
+permissions: {contents: read}
+concurrency: {group: general-news-real}
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout private A data
+        uses: actions/checkout@v4
+        with:
+          repository: KagirizukiR/vrc-news-discord
+          ref: main
+          sparse-checkout: |
+            news/trend/20261225-0909.md
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: data
+      - name: Post general news via real webhook
+        env:
+          DISCORD_WEBHOOK_URL_REAL: ${{ secrets.DISCORD_WEBHOOK_URL_REAL }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request
+          text=open('data/news/trend/20261225-0909.md',encoding='utf-8').read()
+          text=text.replace('<!-- cross-routes:real -->\n','',1).strip()
+          chunks=[];rest=text
+          while len(rest)>1900:
+              cut=rest.rfind('\n',0,1900)
+              if cut<950:cut=1900
+              chunks.append(rest[:cut].rstrip());rest=rest[cut:].strip()
+          if rest:chunks.append(rest)
+          url=os.environ['DISCORD_WEBHOOK_URL_REAL']
+          for chunk in chunks:
+              req=urllib.request.Request(url+('?' if '?' in url else '?')+'wait=true',data=json.dumps({'content':chunk,'allowed_mentions':{'parse':[]}}).encode(),headers={'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=30) as r:
+                  body=json.load(r);print('posted',body.get('id'),body.get('channel_id'))
+          PY
