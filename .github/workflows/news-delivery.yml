@@ -87,5 +87,6 @@ jobs:
           DISCORD_WEBHOOK_URL_AGENT_REPORT: ${{ secrets.DISCORD_WEBHOOK_URL_AGENT_REPORT }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_WEBHOOK_URL_TREND: ${{ secrets.DISCORD_WEBHOOK_URL_TREND }}
+          DISCORD_WEBHOOK_URL_REAL: ${{ secrets.DISCORD_WEBHOOK_URL_REAL }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: python3 $RURU_CODE_ROOT/scripts/bot_deliver.py --actions --repo $RURU_DATA_ROOT
