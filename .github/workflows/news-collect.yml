@@ -2,7 +2,8 @@ name: VRChatニュース収集（公開側）
 # 本体codeはprivate B、snapshot/ledgerはprivate A単一正本。
 # public Bは薄いActions実行面のみ(checkout/secret注入/1行起動)。
 # Primary trigger: VM hookがnews-collect-requests/へpush。
-# scheduleはVM/hook停止時の保険(01:45/04:45/.../22:45 JST)。
+# scheduleはVM/hook停止時の保険(01:45/04:45/.../22:45 JST)と、
+# 定時枠直後の機械ビルド(00:20/03:20/.../21:20 JST)。生成依存なし。
 # Required secrets: PRIVATE_B_REPO_TOKEN(code read),
 # PRIVATE_REPO_TOKEN(data write)。
 on:
@@ -11,6 +12,7 @@ on:
     paths: ["news-collect-requests/**"]
   schedule:
     - cron: "45 1,4,7,10,13,16,19,22 * * *"
+    - cron: "20 0,3,6,9,12,15,18,21 * * *"
   workflow_dispatch:
 permissions: {contents: read}
 concurrency: {group: news-collector, cancel-in-progress: false}
@@ -35,6 +37,15 @@ jobs:
             responder/scripts/actions_entry.py
             responder/scripts/repo_roots.py
             responder/scripts/platform_config.py
+            scripts/news_builder.py
+            scripts/news_slot_packet.py
+            scripts/test_news_builder.py
+            scripts/test_news_slot_packet.py
+            responder/scripts/fortune_packets.py
+            responder/scripts/news_packets.py
+            responder/scripts/packet_contract.py
+            responder/scripts/packet_primitives.py
+            responder/scripts/phase_timing.py
           token: ${{ secrets.PRIVATE_B_REPO_TOKEN }}
           path: code
       - name: Checkout private A data (sparse)
@@ -47,6 +58,8 @@ jobs:
             news-collector/latest.json
             news-collector/latest.md
             news-collector/state.json
+            news-collector/mechanical-state.json
+            news
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
           path: data
       # schedule保険runがhook収集直後なら重複収集をskipする。
@@ -64,3 +77,11 @@ jobs:
       - name: Commit snapshot to the private repo
         if: steps.gate.outputs.skip != 'true'
         run: python3 code/responder/scripts/actions_entry.py commit-back --repo data --message "Update VRChat news collector snapshot [skip ci]" --mkdir news-collector news-collector/latest.json news-collector/latest.md news-collector/state.json
+      - name: Test mechanical news builder
+        working-directory: code/scripts
+        run: python3 -m unittest test_news_builder
+      # 収集skip時も既存snapshotから直近枠を機械生成する（既存fileは不変）。
+      - name: Build slot posts mechanically (no generation)
+        run: python3 code/scripts/news_builder.py --repo data
+      - name: Commit mechanical slot posts to the private repo
+        run: python3 code/responder/scripts/actions_entry.py commit-back --repo data --message "Build VRChat news slot mechanically [skip ci]" --mkdir news --mkdir news-collector news news-collector/mechanical-state.json
