@@ -1,21 +1,21 @@
-name: VRChatカテゴリ配送（公開側）
+name: VRChatカテゴリ配送（公開側・手動のみ）
 # 機械整形済みの枠ファイルをカテゴリ別webhookへ機械配送する。生成なし。
-# トレンドは trend-delivery.yml が担当。本workflowは残り12カテゴリ。
-# schedule単発に頼らず5分poll＋news-delivery-requests/vrc.txt pushで起こす。
+# 正経路は news-delivery.yml（束配送・deliveries.json台帳）であり、
+# 本workflowの自動起動は二重投稿の原因のため停止した
+# （実測: 20261226-0315枠・20261227-0015枠で両経路が別message_idで投稿。
+#   本経路は束台帳を見るが束配送は本経路の台帳を見ないため、
+#   先に投稿した側がどちらでも後発が再投稿し得る）。
+# exactly-onceのため自動配送は束配送のみとし、本workflowは
+# 束配送が止まった際の手動復旧専用（workflow_dispatchのみ）とする。
+# 手動実行時は束配送と競合しないことを確認してから使うこと。
 on:
-  push:
-    branches: [main]
-    paths:
-      - "news-delivery-requests/vrc.txt"
-      - ".github/scripts/vrc_delivery.py"
-      - ".github/workflows/vrc-delivery.yml"
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
 permissions: {contents: write}
 concurrency: {group: vrc-delivery, cancel-in-progress: false}
 jobs:
   deliver:
+    # 自動triggerが再追加されても手動以外では配送しない（二重投稿防止）。
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
