@@ -206,6 +206,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "avatar/20261226-1515-status.md": {
+  "message_ids": [
+   "1586268350512890029"
+  ],
+  "via": "bundle-ledger"
+ },
  "event/20261223-0015-status.md": {
   "message_ids": [
    "1586097810946916504"
@@ -403,6 +409,12 @@
  "event/20261226-1215.md": {
   "message_ids": [
    "1586223338869624882"
+  ],
+  "via": "bundle-ledger"
+ },
+ "event/20261226-1515-status.md": {
+  "message_ids": [
+   "1586268357294817375"
   ],
   "via": "bundle-ledger"
  },
@@ -606,6 +618,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "event_schedule/20261226-1515-status.md": {
+  "message_ids": [
+   "1586268363682881627"
+  ],
+  "via": "bundle-ledger"
+ },
  "new/20261223-0015-status.md": {
   "message_ids": [
    "1586097846367551570"
@@ -789,6 +807,12 @@
  "new/20261226-1215-status.md": {
   "message_ids": [
    "1586223356871446549"
+  ],
+  "via": "bundle-ledger"
+ },
+ "new/20261226-1515-status.md": {
+  "message_ids": [
+   "1586268380304773232"
   ],
   "via": "bundle-ledger"
  },
@@ -996,6 +1020,12 @@
  "official/20261226-1215-status.md": {
   "message_ids": [
    "1586223362592612493"
+  ],
+  "via": "bundle-ledger"
+ },
+ "official/20261226-1515-status.md": {
+  "message_ids": [
+   "1586268386734907486"
   ],
   "via": "bundle-ledger"
  },
@@ -1366,6 +1396,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "sale/20261226-1515-status.md": {
+  "message_ids": [
+   "1586268392535625863"
+  ],
+  "via": "bundle-ledger"
+ },
  "society/20261223-0015-status.md": {
   "message_ids": [
    "1586098121929138187"
@@ -1630,6 +1666,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "society/20261226-1515.md": {
+  "message_ids": [
+   "1586268398470439033"
+  ],
+  "via": "bundle-ledger"
+ },
  "status/20261223-0015-status.md": {
   "message_ids": [
    "1586097956589670494"
@@ -1827,6 +1869,12 @@
  "status/20261226-1215-status.md": {
   "message_ids": [
    "1586223379701174283"
+  ],
+  "via": "bundle-ledger"
+ },
+ "status/20261226-1515-status.md": {
+  "message_ids": [
+   "1586268404065767577"
   ],
   "via": "bundle-ledger"
  },
@@ -2123,6 +2171,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "tech/20261226-1515.md": {
+  "message_ids": [
+   "1586268410474663957"
+  ],
+  "via": "bundle-ledger"
+ },
  "update/20261223-0544-manual-ef2d7d0b-update.md": {
   "message_ids": [
    "1586098176363077783"
@@ -2308,6 +2362,12 @@
  "update/20261226-0856-manual-9f16134c-update.md": {
   "message_ids": [
    "1586176745386541087"
+  ],
+  "via": "bundle-ledger"
+ },
+ "update/20261226-1628-manual-3c912f42-update.md": {
+  "message_ids": [
+   "1586285241369104425"
   ],
   "via": "bundle-ledger"
  },
@@ -2667,6 +2727,12 @@
  "world/20261226-1215.md": {
   "message_ids": [
    "1586223396054761627"
+  ],
+  "via": "bundle-ledger"
+ },
+ "world/20261226-1515.md": {
+  "message_ids": [
+   "1586268421945950280"
   ],
   "via": "bundle-ledger"
  }
