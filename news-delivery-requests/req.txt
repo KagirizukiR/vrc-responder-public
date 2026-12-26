@@ -1,1 +1,1 @@
-news delivery request 7e5bf0761539d4a84a8d5579e45e7dac4eb2bf57 candidates=1
+news delivery request 7d8b2773137b09655bf2c9f5483bb244b7f345e4 candidates=4
