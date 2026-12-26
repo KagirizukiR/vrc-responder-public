@@ -194,6 +194,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "avatar/20261226-0915-status.md": {
+  "message_ids": [
+   "1586179271427096627"
+  ],
+  "via": "bundle-ledger"
+ },
  "event/20261223-0015-status.md": {
   "message_ids": [
    "1586097810946916504"
@@ -379,6 +385,12 @@
  "event/20261226-0615-status.md": {
   "message_ids": [
    "1586135382364520529"
+  ],
+  "via": "bundle-ledger"
+ },
+ "event/20261226-0915-status.md": {
+  "message_ids": [
+   "1586179277580148757"
   ],
   "via": "bundle-ledger"
  },
@@ -570,6 +582,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "event_schedule/20261226-0915-status.md": {
+  "message_ids": [
+   "1586179283934781491"
+  ],
+  "via": "bundle-ledger"
+ },
  "new/20261223-0015-status.md": {
   "message_ids": [
    "1586097846367551570"
@@ -741,6 +759,12 @@
  "new/20261226-0615.md": {
   "message_ids": [
    "1586135393672233060"
+  ],
+  "via": "bundle-ledger"
+ },
+ "new/20261226-0915-status.md": {
+  "message_ids": [
+   "1586179295187828888"
   ],
   "via": "bundle-ledger"
  },
@@ -936,6 +960,12 @@
  "official/20261226-0615-status.md": {
   "message_ids": [
    "1586135400131600528"
+  ],
+  "via": "bundle-ledger"
+ },
+ "official/20261226-0915-status.md": {
+  "message_ids": [
+   "1586179301768831048"
   ],
   "via": "bundle-ledger"
  },
@@ -1294,6 +1324,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "sale/20261226-0915-status.md": {
+  "message_ids": [
+   "1586179307833659494"
+  ],
+  "via": "bundle-ledger"
+ },
  "society/20261223-0015-status.md": {
   "message_ids": [
    "1586098121929138187"
@@ -1546,6 +1582,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "society/20261226-0915-status.md": {
+  "message_ids": [
+   "1586179313399763047"
+  ],
+  "via": "bundle-ledger"
+ },
  "status/20261223-0015-status.md": {
   "message_ids": [
    "1586097956589670494"
@@ -1731,6 +1773,12 @@
  "status/20261226-0615-status.md": {
   "message_ids": [
    "1586135423711973551"
+  ],
+  "via": "bundle-ledger"
+ },
+ "status/20261226-0915-status.md": {
+  "message_ids": [
+   "1586179319472857183"
   ],
   "via": "bundle-ledger"
  },
@@ -2015,6 +2063,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "tech/20261226-0915.md": {
+  "message_ids": [
+   "1586179325265182740"
+  ],
+  "via": "bundle-ledger"
+ },
  "update/20261223-0544-manual-ef2d7d0b-update.md": {
   "message_ids": [
    "1586098176363077783"
@@ -2196,6 +2250,12 @@
   ],
   "posted_at": "2026-12-26T06:13:51.357572+09:00",
   "sha256": "8fa1d7fb3970c2486eda4aca6f2fcbf432f88a52071d83b472cd672268f1b396"
+ },
+ "update/20261226-0856-manual-9f16134c-update.md": {
+  "message_ids": [
+   "1586176745386541087"
+  ],
+  "via": "bundle-ledger"
  },
  "world/20261223-0015-status.md": {
   "message_ids": [
@@ -2541,6 +2601,12 @@
  "world/20261226-0615.md": {
   "message_ids": [
    "1586135440849764475"
+  ],
+  "via": "bundle-ledger"
+ },
+ "world/20261226-0915.md": {
+  "message_ids": [
+   "1586179336199741471"
   ],
   "via": "bundle-ledger"
  }
