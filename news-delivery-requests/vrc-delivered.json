@@ -200,6 +200,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "avatar/20261226-1215.md": {
+  "message_ids": [
+   "1586223333169561762"
+  ],
+  "via": "bundle-ledger"
+ },
  "event/20261223-0015-status.md": {
   "message_ids": [
    "1586097810946916504"
@@ -391,6 +397,12 @@
  "event/20261226-0915-status.md": {
   "message_ids": [
    "1586179277580148757"
+  ],
+  "via": "bundle-ledger"
+ },
+ "event/20261226-1215.md": {
+  "message_ids": [
+   "1586223338869624882"
   ],
   "via": "bundle-ledger"
  },
@@ -588,6 +600,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "event_schedule/20261226-1215-status.md": {
+  "message_ids": [
+   "1586223345073127517"
+  ],
+  "via": "bundle-ledger"
+ },
  "new/20261223-0015-status.md": {
   "message_ids": [
    "1586097846367551570"
@@ -765,6 +783,12 @@
  "new/20261226-0915-status.md": {
   "message_ids": [
    "1586179295187828888"
+  ],
+  "via": "bundle-ledger"
+ },
+ "new/20261226-1215-status.md": {
+  "message_ids": [
+   "1586223356871446549"
   ],
   "via": "bundle-ledger"
  },
@@ -966,6 +990,12 @@
  "official/20261226-0915-status.md": {
   "message_ids": [
    "1586179301768831048"
+  ],
+  "via": "bundle-ledger"
+ },
+ "official/20261226-1215-status.md": {
+  "message_ids": [
+   "1586223362592612493"
   ],
   "via": "bundle-ledger"
  },
@@ -1330,6 +1360,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "sale/20261226-1215-status.md": {
+  "message_ids": [
+   "1586223368045330646"
+  ],
+  "via": "bundle-ledger"
+ },
  "society/20261223-0015-status.md": {
   "message_ids": [
    "1586098121929138187"
@@ -1588,6 +1624,12 @@
   ],
   "via": "bundle-ledger"
  },
+ "society/20261226-1215.md": {
+  "message_ids": [
+   "1586223373565034549"
+  ],
+  "via": "bundle-ledger"
+ },
  "status/20261223-0015-status.md": {
   "message_ids": [
    "1586097956589670494"
@@ -1779,6 +1821,12 @@
  "status/20261226-0915-status.md": {
   "message_ids": [
    "1586179319472857183"
+  ],
+  "via": "bundle-ledger"
+ },
+ "status/20261226-1215-status.md": {
+  "message_ids": [
+   "1586223379701174283"
   ],
   "via": "bundle-ledger"
  },
@@ -2066,6 +2114,12 @@
  "tech/20261226-0915.md": {
   "message_ids": [
    "1586179325265182740"
+  ],
+  "via": "bundle-ledger"
+ },
+ "tech/20261226-1215.md": {
+  "message_ids": [
+   "1586223385975717908"
   ],
   "via": "bundle-ledger"
  },
@@ -2607,6 +2661,12 @@
  "world/20261226-0915.md": {
   "message_ids": [
    "1586179336199741471"
+  ],
+  "via": "bundle-ledger"
+ },
+ "world/20261226-1215.md": {
+  "message_ids": [
+   "1586223396054761627"
   ],
   "via": "bundle-ledger"
  }
