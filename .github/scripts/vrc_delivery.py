@@ -107,6 +107,9 @@ def main():
         for name in pending:
             key = "%s/%s" % (cat, name)
             rec = ledger.get("news/" + key) or {}
+            if rec.get("state") == "posting":
+                # 束配送のclaim中。競合投稿せず次回再照合する。
+                continue
             if rec.get("message_ids"):
                 state[key] = {"via": "bundle-ledger",
                               "message_ids": rec["message_ids"]}

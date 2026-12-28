@@ -17,6 +17,15 @@ jobs:
       RURU_DATA_ROOT: ${{ github.workspace }}/data
       RESPONDER_REPO: ${{ github.workspace }}/data
     steps:
+      # 専用配送台帳(trend/vrc)も照合し、着地済みを束が再投稿しない
+      # (20261228-1815枠: trend専用18:32着地→束19:12再投稿の穴)。
+      - name: Checkout public B delivery ledgers
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            news-delivery-requests/trend-delivered.json
+            news-delivery-requests/vrc-delivered.json
+          path: public
       - name: Checkout private B code
         uses: actions/checkout@v4
         with:
@@ -90,4 +99,8 @@ jobs:
           DISCORD_WEBHOOK_URL_TREND: ${{ secrets.DISCORD_WEBHOOK_URL_TREND }}
           DISCORD_WEBHOOK_URL_REAL: ${{ secrets.DISCORD_WEBHOOK_URL_REAL }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-        run: python3 $RURU_CODE_ROOT/scripts/bot_deliver.py --actions --repo $RURU_DATA_ROOT
+        run: >-
+          python3 $RURU_CODE_ROOT/scripts/bot_deliver.py --actions
+          --repo $RURU_DATA_ROOT
+          --external-ledger ${{ github.workspace }}/public/news-delivery-requests/trend-delivered.json
+          --external-ledger ${{ github.workspace }}/public/news-delivery-requests/vrc-delivered.json

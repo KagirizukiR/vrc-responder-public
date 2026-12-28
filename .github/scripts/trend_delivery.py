@@ -102,6 +102,9 @@ def main():
         if rec.get("state") == "delivered" or rec.get("message_ids"):
             state[name] = {"via": "bundle-ledger"}
             continue
+        if rec.get("state") == "posting":
+            # 束配送のclaim中。競合投稿せず次pollで再照合する。
+            continue
         with open(os.path.join(trend_dir, name)) as fh:
             text = fh.read()
         if not text.strip():
