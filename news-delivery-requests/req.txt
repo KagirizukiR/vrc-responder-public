@@ -1,1 +1,1 @@
-news delivery request da34e76307aa8af01ce4bf07c5c22c367a2e83d6 candidates=40
+news delivery request 2026-12-30T01:28:04.092770+09:00 candidates=11 slot=20261230-0015
