@@ -1,1 +1,1 @@
-news delivery request c8ec748db0a321402043e8aec97b88026c033884 candidates=17
+news delivery request 5820ba2c94402d1bef12499b9885c6dd1e978a60 candidates=24
