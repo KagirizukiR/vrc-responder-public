@@ -1,1 +1,1 @@
-news delivery request 20261231-0315
+news delivery request ed394e21a050cac764e398181d272b4d8e9d1f66 candidates=232
