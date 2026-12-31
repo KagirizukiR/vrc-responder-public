@@ -1,1 +1,1 @@
-news delivery request 5c7bd152af9f3f14ab4bdb36cb10af93e0d9fb21 candidates=3
+news delivery request vrc 20261231-2115 recovery 20261231-235555
