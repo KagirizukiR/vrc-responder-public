@@ -1,1 +1,1 @@
-news delivery request ad175d55a9778a3fc04c85ec6d7f9d5e2e5453cb candidates=44
+news delivery request iris-recovery-20270101-0200 slots=20261231-2115,20270101-0015
