@@ -1,1 +1,1 @@
-news delivery request 20270101-1815 iris-recovery candidates=11
+news delivery request a2483a4db7a0df91f992e60d9aadc3d2dc69f33c candidates=128
