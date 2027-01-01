@@ -1,1 +1,1 @@
-news delivery request 9e616e9f48a3de68e67f9224d6076c6f39171404 candidates=15
+news delivery request 2027-01-01T22:58:32.479698+09:00 slot=20270101-2115 candidates=11
