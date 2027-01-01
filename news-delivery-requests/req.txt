@@ -1,1 +1,1 @@
-news delivery request iris 20270101-1815 r7 2027-01-01T21:34:07.382145+09:00 candidates=11
+news delivery request e13215a392c8d959f4c32454d70a3e3578c6d543 candidates=52
