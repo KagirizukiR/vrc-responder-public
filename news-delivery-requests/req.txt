@@ -1,1 +1,1 @@
-news delivery request 2027-01-01T16:23:54.265455+09:00 candidates=12 slot=20270101-1515
+news delivery request 2027-01-01T16:36:09.355797+09:00 candidates=12 slot=20270101-1515 retry=iris-b4568f
