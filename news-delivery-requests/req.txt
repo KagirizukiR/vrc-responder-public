@@ -1,1 +1,1 @@
-news delivery request 5948909e26e01b3720c694ae1b80b09fe8de5c8c candidates=4
+news delivery request 20270101-1815-flush-r3 candidates=11
