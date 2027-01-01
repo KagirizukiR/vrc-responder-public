@@ -1,1 +1,1 @@
-news delivery request 666e2fc5103a69cf7f910158a7a40228856b1236 candidates=70
+news delivery request 666e2fc5103a69cf7f910158a7a40228856b1236 candidates=12
