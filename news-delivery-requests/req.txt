@@ -1,1 +1,1 @@
-news delivery request vrc 20270102-0315 recovery retry1 2027-01-02T05:40:00+09:00
+delivery recovery request 20270102-0315 retry3 2027-01-02T05:42:29.802897+09:00
