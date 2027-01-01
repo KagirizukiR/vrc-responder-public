@@ -1,1 +1,1 @@
-news delivery request 2027-01-01T20:01:13.377297+09:00 20270101-1815-flush-a78d5e candidates=11
+news delivery request 5a7f782b2914dfe6482eb20a508f116ed1195258 candidates=14
