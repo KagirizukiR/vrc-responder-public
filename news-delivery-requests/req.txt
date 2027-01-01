@@ -1,1 +1,1 @@
-delivery recovery request 20270102-0315 retry3 2027-01-02T05:42:29.802897+09:00
+delivery recovery request 20270102-0315 retry3 2027-01-02T06:20:24.029910+09:00 candidates=12
