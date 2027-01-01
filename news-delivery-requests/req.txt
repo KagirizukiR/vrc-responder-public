@@ -1,1 +1,1 @@
-news delivery request 20270101-1815-flush-r3 candidates=11
+news delivery request 2027-01-01T20:01:13.377297+09:00 20270101-1815-flush-a78d5e candidates=11
