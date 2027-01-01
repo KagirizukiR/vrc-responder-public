@@ -1,1 +1,1 @@
-news delivery request 860b7f3a049a691eb18951cb264768bebf6eb722 candidates=156
+news delivery request vrc 20270101-1815 20270101-2115 20270102-0015 recovery 2027-01-02T01:28:08.854840+09:00
