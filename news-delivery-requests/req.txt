@@ -1,1 +1,1 @@
-news delivery request df12e3fdde6609655b89a0143866f55396137b3a candidates=115
+news delivery request 2027-01-02T19:24:50.715915+09:00 candidates=12
