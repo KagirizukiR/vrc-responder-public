@@ -1,1 +1,1 @@
-news delivery request 4713e1074a1-1515retry candidates=12
+news delivery request 20270102-1515-retry-1798876514 candidates=12
