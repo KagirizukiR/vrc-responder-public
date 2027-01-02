@@ -1,1 +1,1 @@
-delivery recovery request 20270102-0615 iris-retry 2027-01-02T08:55:00+09:00 candidates=12
+news delivery request 1aef5c596e9add8d844dd28de84cd354e00cdc37 candidates=31
