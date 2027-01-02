@@ -1,1 +1,1 @@
-news delivery request 2027-01-03T01:42:49.935465+09:00 candidates=15 slot=20270103-0015
+news delivery request 2027-01-03T04:52:08.945279+09:00 candidates=15 slot=20270103-0315
