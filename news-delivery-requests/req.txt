@@ -1,1 +1,1 @@
-news delivery request 827e0f467a032992961da800e7a20a3ffe39085c candidates=12
+news delivery request 2027-01-03T01:42:49.935465+09:00 candidates=15 slot=20270103-0015
