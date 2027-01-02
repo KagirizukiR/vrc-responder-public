@@ -1,1 +1,1 @@
-news delivery request 53e243581b1a7e89ad4f876c04f1c2557c7082f3 candidates=361
+news delivery request slot=20270102-0915 retry=workflow-vrc-delivery-20270102-0915-retry2 at=2027-01-02T11:25+09:00 candidates=10
