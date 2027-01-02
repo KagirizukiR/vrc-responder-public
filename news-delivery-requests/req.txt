@@ -1,1 +1,1 @@
-news delivery request 2027-01-02T20:04:11+09:00 candidates=11
+news delivery request 8051ffcbaa1af654512f4b420483a22640d57d7b candidates=122
